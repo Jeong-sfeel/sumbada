@@ -1,0 +1,39 @@
+// 매칭: 양쪽이 모두 긍정 신호(수락·관심, 어떤 조합이든)를 보내면 매칭됩니다.
+import { enqueue } from './counterpart.js';
+
+export function findMatch(db, a, b) {
+  const [x, y] = a < b ? [a, b] : [b, a];
+  return db.prepare('select * from matches where user_a=? and user_b=?').get(x, y) || null;
+}
+
+export function createMatch(db, a, b, now = Date.now()) {
+  const [x, y] = a < b ? [a, b] : [b, a];
+  db.prepare('insert or ignore into matches(user_a, user_b, created_at) values (?,?,?)').run(x, y, now);
+  return findMatch(db, x, y).id;
+}
+
+/** from → to 긍정 신호 이후 호출. 매칭되면 match id, 아니면 null. */
+export function registerPositive(db, fromId, toId, now = Date.now(), { delayMs = 3000 } = {}) {
+  const reciprocal = db.prepare("select 1 from decisions where from_id=? and to_id=? and kind in ('accept','interest')").get(toId, fromId);
+  if (reciprocal) return createMatch(db, fromId, toId, now);
+  const to = db.prepare('select is_demo from users where id=?').get(toId);
+  if (to?.is_demo) {
+    const queued = db.prepare("select 1 from demo_queue where kind='respond' and demo_id=? and target_id=?").get(toId, fromId);
+    if (!queued) enqueue(db, 'respond', toId, fromId, null, now + delayMs);
+  }
+  return null;
+}
+
+export function partnerOf(match, userId) {
+  return match.user_a === userId ? match.user_b : match.user_a;
+}
+
+export function getMatchFor(db, matchId, userId) {
+  const m = db.prepare('select * from matches where id=?').get(matchId);
+  if (!m || (m.user_a !== userId && m.user_b !== userId)) return null;
+  return m;
+}
+
+export function listMatchIds(db, userId) {
+  return db.prepare('select * from matches where user_a=? or user_b=? order by created_at desc, id desc').all(userId, userId);
+}

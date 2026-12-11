@@ -1,0 +1,107 @@
+/* 썸바다 디자인 토큰
+   참고 사이트(yncedu.co.kr)에서 추출한 원칙: 흰 바탕 + 강조색 하나, Pretendard, 둥근 모서리 18/22/24, 알약 버튼, 부드러운 2단 그림자.
+   색·글꼴은 관리자 [디자인]에서 바꾸며, 서버가 <style id="theme"> 로 아래 기본값을 덮어씁니다. */
+:root {
+  --accent: #CF352C;        /* 흰 글자·연한 회색·옅은 강조(wash) 위에서 4.5:1 이상 */
+  --accent-soft: #FDEDEC;   /* 이 위의 글자는 --accent-strong */
+  --ink: #111111;
+  --tint: #F7F7F8;
+  --dark: #141414;
+  --font: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif;
+  --base-scale: 1;          /* 관리자 [기본 글자 크기] 15·16·17px → 0.9375·1·1.0625 (html 글자 크기 배율) */
+
+  /* 글자 크기 단계 (rem → 관리자 기본 글자 크기를 따라 함께 커지고 작아짐). 기본 16px 기준 px 값 */
+  --fs-2xs: .75rem;         /* 12 — 탭바 글자, 아주 작은 표시 */
+  --fs-xs: .8125rem;        /* 13 — 배지, 메타, 도움말 */
+  --fs-sm: .875rem;         /* 14 — 보조 글자, 칩, 표 머리 */
+  --fs-md: .9375rem;        /* 15 — 작은 본문, 버튼(sm), 메뉴 */
+  --fs-base: 1rem;          /* 16 — 본문, 버튼, 입력칸 */
+  --fs-lg: 1.125rem;        /* 18 — 카드 제목, 큰 본문 */
+  --fs-xl: 1.25rem;         /* 20 — 소제목, 로고 글자 */
+  --fs-2xl: 1.5rem;         /* 24 — 모달 제목, 큰 숫자 */
+  --fs-3xl: 1.75rem;        /* 28 — 페이지 제목, 모바일 구역 제목 */
+  --fs-4xl: 2.125rem;       /* 34 — 글 제목, 모바일 히어로 */
+  --fs-5xl: 2.5rem;         /* 40 — 구역 제목 */
+  --fs-6xl: 3.125rem;       /* 50 — 히어로 제목 */
+  --fs-display-sm: 4.25rem; /* 68 — 강조 배너 숫자(모바일) */
+  --fs-display: 5.75rem;    /* 92 — 강조 배너 숫자 */
+
+  /* 강조색에서 파생 (관리자가 색을 바꿔도 자동으로 따라감) */
+  --accent-strong: color-mix(in srgb, var(--accent) 86%, #000);
+  --accent-line: color-mix(in srgb, var(--accent) 28%, #fff);
+  --accent-glow: color-mix(in srgb, var(--accent) 24%, transparent);
+  --accent-wash: color-mix(in srgb, var(--accent) 7%, #fff);
+  --accent-on-dark: color-mix(in srgb, var(--accent) 80%, #fff);
+
+  --ink-2: #3A3A3F;
+  --muted: #6B6B73;         /* 설명·메타 글자의 가장 연한 색 */
+  --muted-2: #8A8A92;       /* 장식 전용 (점·끌기 손잡이). 글자에 쓰지 않음 */
+  --text-inverse: #FFFFFF;  /* 강조색·먹색·어두운 바탕 위 글자 */
+  --ink-strong: #000000;    /* 먹색 버튼 hover */
+  --line: #E7E7EA;
+  --line-2: #DCDCE0;
+  --bg: #FFFFFF;            /* 페이지 바탕 */
+  --surface: #FFFFFF;       /* 카드·입력칸·버튼 같은 면 */
+  --glass: rgba(255, 255, 255, .92); /* 고정 헤더의 반투명 면 */
+  --overlay: rgba(17, 17, 17, .45);  /* 모달 뒤 가림막 */
+  --scrim: rgba(17, 17, 17, .78);    /* 사진 위 글자 받침 */
+  --tint-2: #F1F1F3;
+  --dark-card: #222225;
+  --dark-line: #2F2F34;
+  --dark-line-strong: #45454C; /* 어두운 카드 hover 테두리 */
+  --dark-text: #B9B9C0;
+  --dark-ink: #D4D4D9;      /* 어두운 구역 본문·바닥글 */
+  --bada: #FFD66B;          /* AI '바다' 표시에만 아주 조금 */
+  --bada-soft: #FFF6DC;
+  --bada-line: #F3E2AE;
+  --bada-ink: #6B4A00;      /* 바다 노랑 위 글자 */
+  --ok: #13774F;            /* 상태 글자·아이콘 */
+  --ok-soft: #E6F6EE;
+  --ok-ink: #0F5E3E;        /* 성공 안내 상자 본문 */
+  --ok-on-dark: #4ADE80;    /* 어두운 토스트의 성공 점 */
+  --warn: #8F6100;
+  --warn-soft: #FFF3D6;
+  --warn-ink: #6B4A00;      /* 경고 안내 상자 본문 */
+  --danger: #D93025;
+  --danger-line: color-mix(in srgb, var(--danger) 35%, #fff);
+  --danger-wash: color-mix(in srgb, var(--danger) 6%, #fff);
+  --danger-on-dark: #FF6B61; /* 어두운 토스트의 오류 점 */
+
+  /* 차트 (dataviz 검증 팔레트: validate_palette.js 통과한 고정 순서) */
+  --series-1: #2A78D6;
+  --series-2: #EB6834;
+  --series-3: #1BAF7A;
+  --chart-grid: #EEEEF0;
+  --chart-ref: #B9B9C0;
+
+  /* 간격 (4px 단위). 새 코드와 유틸리티 클래스(.mt-3 등)가 씁니다 */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-10: 40px;
+  --sp-12: 48px;
+  --sp-16: 64px;
+  --sp-20: 80px;
+
+  /* 모서리 */
+  --radius-xs: 8px;         /* 작은 도구 버튼·코드 조각 */
+  --radius-sm: 12px;        /* 안내 띠·작은 상자 */
+  --radius-md: 14px;        /* 입력칸·안내 상자·메뉴 항목 */
+  --radius: 18px;           /* 카드(작은)·타일 */
+  --radius-lg: 22px;        /* 카드·폼 */
+  --radius-xl: 24px;        /* 큰 패널·모달 */
+  --radius-pill: 999px;     /* 알약 버튼·칩·배지 */
+  --shadow: 0 1px 2px rgba(17, 17, 17, .04), 0 8px 24px rgba(17, 17, 17, .06);
+  --shadow-lg: 0 2px 6px rgba(17, 17, 17, .05), 0 18px 48px rgba(17, 17, 17, .12);
+  --shadow-menu: 0 12px 24px rgba(17, 17, 17, .08);  /* 모바일 펼침 메뉴 */
+  --shadow-knob: 0 1px 3px rgba(0, 0, 0, .2);        /* 스위치 손잡이 */
+  --shadow-accent: 0 6px 18px var(--accent-glow);    /* 강조 버튼 */
+  --shadow-accent-lg: 0 10px 28px var(--accent-glow); /* 떠 있는 버튼 */
+  --container: 1160px;
+  --header-h: 68px;
+  --ease: cubic-bezier(.2, .7, .2, 1);
+}

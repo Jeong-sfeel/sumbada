@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "ask": [
+      "Bash(git push:*)",
+      "Bash(gh:*)",
+      "Bash(az:*)",
+      "Bash(ssh:*)",
+      "Bash(rm:*)",
+      "PowerShell(git push:*)",
+      "PowerShell(gh:*)",
+      "PowerShell(az:*)",
+      "PowerShell(ssh:*)",
+      "PowerShell(Remove-Item:*)"
+    ]
+  }
+}

@@ -1,0 +1,14 @@
+node_modules
+data
+backups
+uploads/profile/*
+uploads/media/*
+.env
+.tmp-check
+.superpowers
+test
+*.zip
+docs/superpowers
+.env.*
+!.env.example
+.claude

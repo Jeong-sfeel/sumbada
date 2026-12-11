@@ -1,0 +1,25 @@
+{
+  "name": "sumbada",
+  "version": "1.1.0",
+  "description": "썸바다 — AI 주선자 소개팅 서비스 + 관리자 CMS",
+  "private": true,
+  "type": "module",
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "test": "node --test \"test/*.test.js\"",
+    "e2e": "node scripts/e2e.mjs",
+    "backup": "node scripts/backup.mjs",
+    "reset": "node scripts/reset.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.11.0",
+    "chart.js": "^4.6.1",
+    "express": "^5.3.0",
+    "multer": "^2.5.0"
+  }
+}

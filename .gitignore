@@ -1,0 +1,14 @@
+node_modules/
+data/
+backups/
+uploads/profile/*
+!uploads/profile/.gitkeep
+uploads/media/*
+!uploads/media/.gitkeep
+.env
+.superpowers/
+.tmp-check/
+.env.*
+!.env.example
+docs/superpowers/
+.claude/settings.local.json
