@@ -11,7 +11,7 @@ import { submitFeedback } from '../server/services/feedback.js';
 import { getTodayPick, decide, sendInterest } from '../server/services/recommend.js';
 import { processDue } from '../server/services/counterpart.js';
 import { setSetting } from '../server/services/settings.js';
-import { seeded, makeUser, FIXED_NOW } from './helpers.js';
+import { seeded, makeUser, FIXED_NOW, failOnceOnQuery } from './helpers.js';
 
 const OPTS = { delayMs: 0 };
 
@@ -156,4 +156,69 @@ test('filter masks email addresses and leaves English words like online alone', 
   assert.doesNotMatch(r.text, /gmail/);
   assert.equal(filterMessage('online shopping 좋아해요').flagged, false);
   assert.equal(filterMessage('Kakao friends 굿즈 모아요').flagged, false);
+});
+
+// ----- 관문 ① 4차 -----
+test('C2: the filter masks international Korean mobile numbers, landline and representative numbers', () => {
+  for (const phone of ['+82 10-1234-4444', '+82 10 1234 4444', '82-10-1234-4444', '+821012344444', '+82-010-1234-4444', '+82 (0)10-1234-4444',
+    '02-123-4444', '02-1234-4444', '051-123-4444', '051-1234-4444', '070-1234-4444', '031.123.4444', '0511234444', '1588-4444', '1544-4444', '1600.4444']) {
+    const r = filterMessage(`연락은 ${phone} 로 주세요`);
+    assert.equal(r.flagged, true, phone);
+    assert.deepEqual(r.reasons, ['contact'], phone);
+    assert.equal(r.text, '연락은 ●●● 로 주세요', phone);
+  }
+});
+
+test('C2: the filter leaves ordinary numbers alone (prices, dates, times, counts)', () => {
+  for (const text of ['2026-12-14', '15000원', '3시 30분', '12월 14일 오후 3시에 봐요', '2026.12.14 15:30', '1,500원이에요', '12/14 3:30', '10-20% 할인', '82점 받았어요',
+    '키 182 몸무게 75', '0.5km 걸어요', '2026-02-12', '02-12', '1588 말고 1600', '약속 시간 02:30', '3만 5천원', '1월 2일 03:30', '2026년 5월 12일 12시 30분']) {
+    const r = filterMessage(text);
+    assert.deepEqual(r, { text, flagged: false, reasons: [] }, text);
+  }
+});
+
+test('4c-4: the filter masks links without http(s):// or www. (common domains, short links, paths) and leaves ordinary dotted text alone', () => {
+  for (const link of ['open.kakao.com/o/abc', 'instagram.com/someone', 'example.co.kr/page', 'naver.me/abc123', 'example.com', 'EXAMPLE.COM/Path', 'my-site.net?x=1', 'blog.example.org']) {
+    const r = filterMessage(`여기 ${link} 로 와요`);
+    assert.equal(r.flagged, true, link);
+    assert.deepEqual(r.reasons, ['link'], link);
+    assert.equal(r.text, '여기 ●●● 로 와요', link);
+  }
+  assert.equal(filterMessage('example.com에서 봐요').text, '●●●에서 봐요');
+  for (const text of ['3.5점 받았어요', 'v1.2 버전이에요', '오후 2.30에 봐요', '몸무게 70.5kg', '1.5배 빨라요', 'it.Me too', 'Node.js 써요', 'photo.jpg 보냈어요', 'e.g. 이런 거요', '2026.12.14 15:30', '맛집이에요.좋아요']) {
+    assert.deepEqual(filterMessage(text), { text, flagged: false, reasons: [] }, text);
+  }
+});
+
+test('B3: proposing an appointment is one transaction: if saving the new proposal fails, the earlier proposal is not cancelled', async () => {
+  const { db, u, matchId } = await matchWithDemo();
+  const first = proposeAppointment(db, matchId, u, { slotKey: '2026-11-21|evening', venueId: 1 }, FIXED_NOW, OPTS);
+  failOnceOnQuery(db, /insert into appointments/);
+  assert.throws(() => proposeAppointment(db, matchId, u, { slotKey: '2026-11-22|lunch', venueId: 1 }, FIXED_NOW + 1, OPTS), /injected failure/);
+  assert.equal(db.prepare('select status from appointments where id=?').get(first.id).status, 'proposed', 'the old proposal was cancelled although the new one was not saved');
+  assert.equal(db.prepare('select count(*) c from appointments').get().c, 1);
+  assert.equal(db.isTransaction, false);
+});
+
+test('B3: if queueing the demo partner reply fails, the new proposal is not saved and the old one stays', async () => {
+  const { db, u, matchId } = await matchWithDemo();
+  const first = proposeAppointment(db, matchId, u, { slotKey: '2026-11-21|evening', venueId: 1 }, FIXED_NOW, OPTS);
+  failOnceOnQuery(db, /insert into demo_queue/);
+  assert.throws(() => proposeAppointment(db, matchId, u, { slotKey: '2026-11-22|lunch', venueId: 1 }, FIXED_NOW + 1, OPTS), /injected failure/);
+  assert.equal(db.prepare('select count(*) c from appointments').get().c, 1, 'the new proposal was saved without its demo reply');
+  assert.equal(db.prepare('select status from appointments where id=?').get(first.id).status, 'proposed');
+});
+
+test('B3: confirming is one transaction: if setting the confirmed status fails, the partner confirmation is not saved either', async () => {
+  const db = await seeded();
+  const a = makeUser(db, { gender: 'M', seeking: 'F' });
+  const b = makeUser(db, { gender: 'F', seeking: 'M' });
+  sendInterest(db, a, b, FIXED_NOW, OPTS);
+  const matchId = sendInterest(db, b, a, FIXED_NOW, OPTS).matchId;
+  const appt = proposeAppointment(db, matchId, a, { slotKey: '2026-11-22|lunch', venueId: 2 }, FIXED_NOW, OPTS);
+  failOnceOnQuery(db, /update appointments set status='confirmed'/);
+  assert.throws(() => confirmAppointment(db, appt.id, b), /injected failure/);
+  const row = db.prepare('select confirmed_a, confirmed_b, status from appointments where id=?').get(appt.id);
+  assert.deepEqual({ ...row }, { confirmed_a: 1, confirmed_b: 0, status: 'proposed' });
+  assert.equal(confirmAppointment(db, appt.id, b).status, 'confirmed'); // 다시 하면 된다
 });

@@ -1,8 +1,9 @@
 // 메뉴 — 이름·링크·새 창·표시 여부, 드래그·▲▼ 순서, 추가·삭제 (초안 문서의 menus 만 바꿔 저장)
 import { api } from '../../common/api.js';
-import { $, esc, toast } from '../../common/dom.js';
+import { $, $$, esc, toast } from '../../common/dom.js';
 import { ICONS } from '../../common/icons.js';
 import { enableDrag, move } from '../form-builder.js';
+import { createEditCounter, saveOutcome, isConflictError, SAVE_CONFLICT_MESSAGE } from '../../../../shared/edit-guard.js';
 
 export async function render(ctx) {
   const { main } = ctx;
@@ -19,7 +20,19 @@ export async function render(ctx) {
       <p class="fb-help mt-3">이 화면의 구역으로 이동하려면 링크에 ${anchors.slice(0, 5).map((a) => `<code>${esc(a)}</code>`).join(', ')} 처럼 #으로 시작하는 주소를, 게시판은 <code>/board</code>를 쓰세요.</p></div>
     <datalist id="anchor-list">${[...anchors, '/board', '/signup', '/login'].map((a) => `<option value="${esc(a)}">`).join('')}</datalist>`;
   const list = $('[data-list]', main);
-  const dirty = () => ctx.setDirty(true);
+  let saving = false; // 저장 응답을 기다리는 중
+  const edits = createEditCounter(); // 편집한 횟수 (저장 중에 고쳤는지 알기 위해)
+  const dirty = () => { edits.bump(); ctx.setDirty(true); };
+  const setSaving = (on) => { saving = on; $('[data-save]', main).disabled = on || locked || conflicted; };
+  // 저장이 409 로 거절됐다 (그 사이 초안이 바뀌었거나 승인 요청이 올라왔다). 서버의 내용으로 다시 그리면 고치던 내용이 사라지고, 기준값(updatedAt)만 새로 받으면 다음 저장이 남의 변경을 덮어쓴다.
+  // 그래서 고치던 내용은 그대로 두고 모든 칸·버튼을 잠근 채 띠로 알린다. 새로 고치면 서버의 내용이 보인다.
+  let conflicted = false;
+  function freezeForConflict() {
+    conflicted = true;
+    if (!$('[data-conflict]', main)) $('.page-head', main).insertAdjacentHTML('afterend', `<div class="lock-banner lock-banner-accent" data-conflict>${ICONS.alert}<span>${esc(SAVE_CONFLICT_MESSAGE)}</span></div>`);
+    // 글자·날짜 칸은 읽기 전용 (옮겨 적을 수 있게 읽고 복사할 수 있어야 한다), 나머지는 사용 못 하게 한다.
+    $$('input, select, button, textarea', main).forEach((el) => { if (el.matches('textarea, input[type=text], input[type=date]')) el.readOnly = true; else el.disabled = true; });
+  }
 
   function draw() {
     list.innerHTML = menus.map((m, i) => `<li class="sec-item" data-idx="${i}" draggable="${!locked}" style="grid-template-columns:20px minmax(0,1fr) minmax(0,1.2fr) auto;cursor:default">
@@ -63,16 +76,23 @@ export async function render(ctx) {
       draw();
     }
     if (t.closest('[data-save]')) {
+      if (saving || conflicted) return;
+      setSaving(true);
+      const sentEdits = edits.count;
       try {
-        data = await api('/api/admin/content');
+        // 화면을 열 때 받은 초안(data)을 바탕으로 저장하고, 그때의 updatedAt 을 함께 보낸다 (그 사이 다른 관리자가 바꿨으면 서버가 409 로 막는다).
         const doc = { ...data.draft.doc, menus };
-        await api('/api/admin/content/draft', { method: 'PUT', body: { doc } });
-        ctx.setDirty(false);
-        toast('메뉴를 초안에 저장했어요. 승인을 받으면 홈페이지에 반영돼요.', 'ok');
+        const r = await api('/api/admin/content/draft', { method: 'PUT', body: { doc, baseUpdatedAt: data.draft.updatedAt } });
+        data.draft.doc = r.doc;
+        data.draft.updatedAt = r.updatedAt; // 저장하는 동안 고쳤어도 새 updatedAt 은 받아 둔다 (다음 저장이 충돌로 막히지 않게)
+        const outcome = saveOutcome(sentEdits, edits.count);
+        // 저장하는 동안 고친 내용이 있으면 '저장 안 한 변경' 표시를 그대로 둔다
+        if (outcome.redraw) ctx.setDirty(false);
+        toast(outcome.redraw ? '메뉴를 초안에 저장했어요. 승인을 받으면 홈페이지에 반영돼요.' : '메뉴를 초안에 저장했어요. 저장하는 동안 고친 내용은 아직 저장 전이에요. 다시 [초안 저장]을 눌러 주세요.', 'ok', outcome.redraw ? 3200 : 5000);
         ctx.refreshStatus();
-      } catch (err) { toast(err.message, 'danger', 5000); }
+      } catch (err) { toast(err.message, 'danger', 5000); if (isConflictError(err) && ctx.isActive()) freezeForConflict(); } finally { setSaving(false); }
     }
   });
-  enableDrag(list, (from, to) => { move(menus, from, to); dirty(); draw(); });
+  enableDrag(list, (from, to) => { if (locked || conflicted) return; move(menus, from, to); dirty(); draw(); });
   draw();
 }

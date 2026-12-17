@@ -1,14 +1,18 @@
 // 백업·복원
 // - 관리자 계정·세션·인증번호는 JSON 백업에는 넣지 않습니다. DB 스냅샷(.db)은 DB 전체 복사라 모두 들어 있습니다.
 // - 복원 직전에는 항상 현재 상태를 backups/ 에 자동 저장합니다.
-import { readdirSync, readFileSync, writeFileSync, statSync, unlinkSync, mkdirSync, existsSync } from 'node:fs';
-import { join, basename } from 'node:path';
+import { readdirSync, readFileSync, writeFileSync, statSync, unlinkSync, mkdirSync, existsSync, renameSync } from 'node:fs';
+import { join, basename, dirname } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { HttpError } from '../lib/http.js';
-import { j, pj } from '../db.js';
-import { validateDoc } from './cms.js';
+import { isImageName, profileNameOf, imageNameProblems } from '../lib/image-names.js';
+import { j, pj, tx, bumpDbEpoch, bumpRestoreEpoch } from '../db.js';
+import { renewDataMarker, readDataMarker } from './data-marker.js';
+import { validateDoc, releaseBrokenRequest } from './cms.js';
 import { purgeOldInquiries } from './inquiries.js';
-
-const IMAGE_EXT = /\.(jpe?g|png|webp|gif)$/i;
+import { effectiveVerifyMode, deletePendingVerifications, clearPendingPlainCodes } from './verification.js';
+import { DEFAULT_SETTINGS, validateSettingsPatch } from './settings.js';
+import { VENUE_SAME_KEYS } from './places.js';
 
 export const CONTENT_TABLES = ['content_draft', 'content_versions', 'site_state', 'venues', 'app_settings', 'media', 'posts', 'post_revisions'];
 // 부모 → 자식 순서 (넣을 때 이 순서, 지울 때 반대 순서)
@@ -20,46 +24,272 @@ function stamp(now) {
   return new Date(now + 9 * 3600000).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15); // KST YYYYMMDD-HHmmss
 }
 
-function listFiles(dir, prefix) {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter((f) => f !== '.gitkeep' && !f.startsWith('.')).map((f) => ({ key: `${prefix}/${f}`, path: join(dir, f) }));
+// 서버가 backups/ 에 만드는 JSON 백업 파일 이름 (stamp() 형식). 같은 초에 또 만들면 -2, -3 … 이 붙는다 (최대 -999).
+// 목록과 내려받기가 이 검사 하나를 함께 쓴다.
+const BACKUP_FILE_RE = /^(auto|pre-restore|pre-reset)-(\d{8}-\d{6})(?:-(\d{1,3}))?\.json$/;
+const MAX_NAME_SUFFIX = 999;
+const BACKUP_KIND_LABELS = { auto: '자동', 'pre-restore': '복원 직전', 'pre-reset': '초기화 직전' };
+
+/** 서버가 만든 백업 파일 이름이면 종류 이름('자동'·'복원 직전'·'초기화 직전')을, 아니면 null 을 돌려줍니다. */
+export function backupFileKind(name) {
+  const m = BACKUP_FILE_RE.exec(String(name));
+  return m ? BACKUP_KIND_LABELS[m[1]] : null;
+}
+
+/** 백업 파일 이름을 오래된 것부터 세우는 비교 함수 (시각, 같은 시각이면 붙은 번호 순. 글자 순으로 세면 -10 이 -2 보다 앞서 버린다). */
+export function compareBackupNames(a, b) {
+  const ma = BACKUP_FILE_RE.exec(String(a));
+  const mb = BACKUP_FILE_RE.exec(String(b));
+  if (!ma || !mb) return String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0;
+  if (ma[2] !== mb[2]) return ma[2] < mb[2] ? -1 : 1;
+  return Number(ma[3] ?? 1) - Number(mb[3] ?? 1);
+}
+
+/**
+ * 백업에 담을 이미지: 같은 스냅샷에서 읽은 표가 가리키는 파일만 (media.filename, 회원 포함이면 users.photo_path).
+ * 폴더에 남아 있어도 표에 줄이 없는 파일(지우다 만 파일·옛 프로필 사진)은 담지 않는다. 되돌릴 수 없는 이름(한 칸짜리 이미지 이름이 아님)은 담지 않는다.
+ * 그런 이름과 되돌리기가 거절할 다른 값(같은 이름이 두 줄 등)은 imageNameProblems 가 찾아 buildBackup 이 missingImages 로 알린다.
+ */
+function referencedImages(tables, includeMembers, uploadsDir) {
+  const out = new Map();
+  const add = (kind, name) => { if (isImageName(name)) out.set(`${kind}/${name}`, join(uploadsDir, kind, name)); };
+  for (const r of tables.media) add('media', r.filename);
+  if (includeMembers) for (const u of tables.users) { const name = profileNameOf(u.photo_path); if (name) add('profile', name); }
+  return [...out].map(([key, path]) => ({ key, path }));
+}
+
+const BUILD_ATTEMPTS = 3;
+
+/** 표가 가리키는 이미지 파일 값 (users.photo_path·media.filename). 파일을 읽은 뒤 다시 읽어, 표를 읽은 때와 같은지 본다. */
+function imageRefs(db, includeMembers) {
+  const refs = db.prepare('select filename from media order by id').all().map((r) => `media:${r.filename}`);
+  if (includeMembers) for (const r of db.prepare('select id, photo_path from users order by id').all()) refs.push(`user:${r.id}:${r.photo_path ?? ''}`);
+  return JSON.stringify(refs);
 }
 
 export function buildBackup(db, { includeMembers = false, uploadsDir }, now = Date.now()) {
   const names = includeMembers ? [...CONTENT_TABLES, ...MEMBER_TABLES] : CONTENT_TABLES;
-  const tables = {};
-  for (const t of names) tables[t] = db.prepare(`select * from ${t}`).all();
-  const candidates = [...listFiles(join(uploadsDir, 'media'), 'media'), ...(includeMembers ? listFiles(join(uploadsDir, 'profile'), 'profile') : [])];
-  const total = candidates.reduce((s, f) => s + statSync(f.path).size, 0);
-  const files = {};
-  let filesSkipped = false;
-  if (total <= MAX_FILE_BYTES) for (const f of candidates) files[f.key] = readFileSync(f.path).toString('base64');
-  else filesSkipped = true;
-  return { format: 'sumbada-backup', version: 1, createdAt: now, includesMembers: includeMembers, tables, files, filesSkipped };
+  // 표를 읽은 뒤 이미지 폴더를 읽는 사이에 다른 연결이 사진을 바꾸거나 이미지를 지우면, 표는 옛 파일을 가리키는데 파일은 새것만 남는다.
+  // 그래서 파일을 다 읽은 뒤 표가 가리키는 값을 다시 읽어 보고, 달라졌으면 처음부터 다시 만든다 (최대 BUILD_ATTEMPTS 번).
+  for (let attempt = 1; attempt <= BUILD_ATTEMPTS; attempt++) {
+    const tables = {};
+    let before;
+    // 모든 표를 한 읽기 트랜잭션 안에서 읽는다. DB 는 WAL 방식(openDb)이라 읽기 트랜잭션은 첫 읽기 시점의 스냅샷을 끝까지 보므로,
+    // 서버를 켠 채 다른 연결(npm run backup)이 중간에 쓰더라도 표들이 한 시점으로 맞는다.
+    tx(db, () => {
+      for (const t of names) tables[t] = db.prepare(`select * from ${t}`).all();
+      before = imageRefs(db, includeMembers);
+    });
+    const wanted = referencedImages(tables, includeMembers, uploadsDir);
+    // 되돌리기(restoreBackup)가 거절할 이름·경로: 되돌리기와 같은 imageNameProblems 로 찾는다. 이름이 틀려 담지 못한 것과, 담았어도 되돌릴 수 없는 것(같은 이름 두 줄 등)이 모두 들어 있다.
+    const problems = imageNameProblems(tables);
+    const notPacked = problems.filter((p) => p.reason === 'shape').map((p) => p.value);
+    const files = {};
+    const fileMissing = []; // 표는 가리키는데 서버에 파일이 없어 담지 못한 이미지. 값이 그대로면 원래부터 그런 것이고, 값이 바뀌었으면 아래에서 처음부터 다시 만든다.
+    let filesSkipped = false;
+    const sized = [];
+    for (const f of wanted) {
+      try { sized.push({ ...f, size: statSync(f.path).size }); } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+        fileMissing.push(f.key);
+      }
+    }
+    if (sized.reduce((s, f) => s + f.size, 0) <= MAX_FILE_BYTES) {
+      for (const f of sized) {
+        try { files[f.key] = readFileSync(f.path).toString('base64'); } catch (err) {
+          if (err?.code !== 'ENOENT') throw err;
+          fileMissing.push(f.key);
+        }
+      }
+    } else filesSkipped = true;
+    if (tx(db, () => imageRefs(db, includeMembers)) === before) {
+      const unpacked = [...notPacked, ...fileMissing];
+      if (unpacked.length) {
+        console.error(`[백업] 파일이 없거나 이름이 맞지 않아 담지 못한 이미지 ${unpacked.length}개: ${unpacked.join(', ')}`);
+      }
+      if (filesSkipped) {
+        console.error('[백업] 이미지 파일의 합계가 50MB 한도를 넘어 이미지를 모두 뺐어요 (표와 글은 모두 담겼어요). 이 백업만으로는 이미지를 되살릴 수 없으니 uploads 폴더를 따로 보관해 주세요.');
+      }
+      const unrestorable = problems.map((p) => p.value);
+      if (unrestorable.length) {
+        console.error(`[백업] 이 백업은 이미지 이름·사진 경로가 맞지 않는 줄이 있어 화면의 [백업으로 되돌리기] 로는 되돌릴 수 없어요: ${unrestorable.join(', ')}`);
+      }
+      const missing = [...new Set([...unrestorable, ...fileMissing])];
+      return { format: 'sumbada-backup', version: 1, createdAt: now, includesMembers: includeMembers, tables, files, filesSkipped, missingImages: missing };
+    }
+  }
+  throw new HttpError(409, 'backup_unstable', '백업을 만드는 동안 이미지가 계속 바뀌었어요. 잠시 뒤 다시 실행해 주세요.');
 }
 
 function columnsOf(db, table) {
   return new Set(db.prepare(`pragma table_info(${table})`).all().map((c) => c.name));
 }
 
-export function restoreBackup(db, backup, { uploadsDir, backupsDir }, now = Date.now()) {
+export { VENUE_SAME_KEYS };
+const TABLE_LABELS = { appointments: '약속', venues: '장소', matches: '매칭', users: '회원', messages: '대화', feedback: '후기', posts: '게시글', post_revisions: '게시글 수정 기록', pref_weights: '취향 학습', interview_messages: '인터뷰 대화', learning_events: '학습 기록', decisions: '결정', daily_picks: '오늘의 추천' };
+
+function brokenLinkMessage(rows) {
+  const { table, parent } = rows[0];
+  if (table === 'appointments' && parent === 'venues') return '이 백업으로 되돌리면 지금 약속에 쓰인 장소가 사라져요.';
+  const t = TABLE_LABELS[table] || table;
+  const p = TABLE_LABELS[parent] || parent;
+  return `이 백업으로 되돌리면 지금 있는 ${t}에 연결된 ${p} 정보가 사라져요. 되돌리지 않았어요.`;
+}
+
+// 파일: media/ 와 profile/ 바로 아래의 이미지만 허용 (경로 조작 방지)
+const FILE_KEY_RE = /^(media|profile)\/([A-Za-z0-9._-]+)$/;
+const STRICT_BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+// 되돌리기가 쓰다 만 임시 파일(.restore-*.tmp)
+const TEMP_NAME_RE = /^\.restore-.+\.tmp$/;
+const BROKEN_IMAGE_MESSAGE = '이미지 값이 깨진 백업이라 되돌리지 않았어요.';
+const BAD_IMAGE_NAME_MESSAGE = '이미지 이름이나 사진 경로가 맞지 않는 백업이라 되돌리지 않았어요.';
+
+// 파일 쓰기 도구. 시험에서 바꿔 끼울 수 있게 restoreBackup 의 옵션 io 로 받는다.
+const REAL_IO = { writeFileSync, renameSync, unlinkSync };
+
+/** 되돌릴 수 있는 이미지 키(media/·profile/ 바로 아래의 이미지 확장자)면 [폴더, 파일 이름], 아니면 null. */
+function imageTarget(key) {
+  const m = FILE_KEY_RE.exec(key);
+  return m && isImageName(m[2]) ? [m[1], m[2]] : null;
+}
+
+/** 허용된 키의 값이 모두 엄격한 Base64 이고 풀면 0바이트가 아닌지 DB 를 건드리기 전에 확인한다. 허용되지 않은 키는 쓰지 않으므로 보지 않는다. */
+function checkRestoredImageValues(files) {
+  for (const [key, value] of Object.entries(files || {})) {
+    if (!imageTarget(key)) continue;
+    if (typeof value !== 'string' || value.length % 4 !== 0 || !STRICT_BASE64.test(value) || Buffer.from(value, 'base64').length === 0) {
+      throw new HttpError(400, 'invalid_backup', BROKEN_IMAGE_MESSAGE);
+    }
+  }
+}
+
+/**
+ * DB 를 건드리기 전에 이미지 이름·경로가 앱이 스스로 쓰는 모양인지 확인한다 (아니면 400). 무엇이 거절되는지는 imageNameProblems 에 있다 — 백업을 만들 때도 같은 함수로 알린다.
+ */
+function checkRestoredImageNames(tables) {
+  if (imageNameProblems(tables).length) throw new HttpError(400, 'invalid_backup', BAD_IMAGE_NAME_MESSAGE);
+}
+
+/**
+ * 이미지를 uploads/ 에 씁니다. { created, leftover } 를 돌려줍니다.
+ * created: 이번 호출이 새로 만든 파일 경로 목록 (이미 있어서 건너뛴 파일은 넣지 않는다).
+ * leftover: 지우려다 지우지 못한 임시 파일 경로 목록 (시작할 때 옛 임시 파일, 공개 이름이 이미 있어서 지우는 임시 파일). 호출한 쪽이 뒤에 실패하면 오류 안내에 함께 넣고, 성공이어도 지우지 못한 때마다 console.error 로 남는다.
+ * - 각 이미지는 같은 폴더의 숨김 임시 이름(.restore-….tmp — 표가 가리키는 이름이 아니라서 공개 주소로 열리지도, 백업에 담기지도 않는다)에 끝까지 쓴 다음,
+ *   공개 이름이 아직 없을 때만 그 이름으로 바꾼다. 쓰다 만 파일이 공개 이름으로 남지 않는다.
+ * - 업로드 파일 이름은 무작위 32자(server/lib/upload.js)라 같은 이름이면 같은 파일이다. 이미 있으면 임시 파일을 지우고 건너뛰어
+ *   되돌리기가 지금 있는 파일을 절대 바꾸지 못하게 한다.
+ * - 어느 단계든 실패하면 임시 파일과 이번 호출이 새로 만든 파일을 모두 지우고 오류를 낸다 (지우지 못한 임시 파일은 오류 안내에 이름이 붙는다).
+ * - 시작할 때 두 폴더에 남은 옛 임시 파일(지난번에 강제로 꺼진 흔적)을 지운다.
+ */
+function writeRestoredFiles(files, uploadsDir, overrides) {
+  const io = { ...REAL_IO, ...overrides };
+  const created = [];
+  const leftover = [];
+  let temp = null;
+  try {
+    for (const kind of ['media', 'profile']) {
+      const dir = join(uploadsDir, kind);
+      if (!existsSync(dir)) continue;
+      for (const f of readdirSync(dir)) if (TEMP_NAME_RE.test(f)) leftover.push(...removeFiles([join(dir, f)], io));
+    }
+    for (const [key, b64] of Object.entries(files || {})) {
+      const t = imageTarget(key);
+      if (!t) continue;
+      const dir = join(uploadsDir, t[0]);
+      mkdirSync(dir, { recursive: true });
+      const target = join(dir, t[1]); // t[1] 은 imageTarget 이 확인한 한 칸짜리 이름이다
+      temp = join(dir, `.restore-${randomBytes(8).toString('hex')}.tmp`);
+      io.writeFileSync(temp, Buffer.from(String(b64), 'base64'), { flag: 'wx' });
+      if (existsSync(target)) {
+        leftover.push(...removeFiles([temp], io));
+      } else {
+        io.renameSync(temp, target);
+        created.push(target);
+      }
+      temp = null;
+    }
+  } catch (err) {
+    const stuck = [...leftover, ...(temp ? removeFiles([temp], io) : []), ...removeFiles(created, io)];
+    throw new HttpError(500, 'restore_files_failed', `이미지 파일을 쓰지 못해서 되돌리지 않았어요: ${err.code || '알 수 없는 오류'}${leftoverNote(stuck)}`);
+  }
+  return { created, leftover };
+}
+
+/**
+ * 파일을 지운다. '이미 없음'(ENOENT)은 괜찮은 것으로 보고, 그 밖의 이유로 지우지 못한 파일은 console.error 로 남기고 그 경로 목록을 돌려준다
+ * (되돌리기 오류 안내에 이름을 붙여, 운영자가 uploads 폴더에서 직접 지울 수 있게 한다).
+ */
+function removeFiles(paths, io = REAL_IO) {
+  const stuck = [];
+  for (const f of paths) {
+    try {
+      (io.unlinkSync || unlinkSync)(f);
+    } catch (err) {
+      if (err?.code === 'ENOENT') continue;
+      console.error(`[되돌리기 정리 실패] 이미지 파일을 지우지 못했어요: ${f} (${err?.code || err?.message || '알 수 없는 오류'})`);
+      stuck.push(f);
+    }
+  }
+  return stuck;
+}
+
+/** 지우지 못한 파일이 있으면 오류 메시지 끝에 붙일 안내 (없으면 빈 문자열). 이름은 uploads 아래의 '폴더/파일' 꼴. */
+function leftoverNote(paths) {
+  if (!paths.length) return '';
+  const names = paths.map((p) => `${basename(dirname(p))}/${basename(p)}`);
+  return ` (지우지 못한 이미지 ${names.length}개: ${names.join(', ')} — 서버의 uploads 폴더에서 직접 지워 주세요)`;
+}
+
+const BROKEN_SETTINGS_MESSAGE = '설정 값이 깨진 백업이라 되돌리지 않았어요.';
+
+/** 되돌려 넣은 설정(app_settings)을 확정 전에 검사합니다. 아는 키의 값이 JSON 으로 읽히지 않거나 설정 검사에 걸리면 400 (모르는 키는 보지 않는다). */
+function checkRestoredSettings(db) {
+  const restored = {};
+  for (const { key, value } of db.prepare('select key, value from app_settings').all()) {
+    if (!Object.hasOwn(DEFAULT_SETTINGS, key)) continue;
+    try { restored[key] = JSON.parse(value); } catch { throw new HttpError(400, 'invalid_backup', BROKEN_SETTINGS_MESSAGE); }
+  }
+  try { validateSettingsPatch(restored); } catch { throw new HttpError(400, 'invalid_backup', BROKEN_SETTINGS_MESSAGE); }
+}
+
+export function restoreBackup(db, backup, { uploadsDir, backupsDir, io, pickMarker }, now = Date.now()) {
   if (!backup || backup.format !== 'sumbada-backup' || backup.version !== 1 || typeof backup.tables !== 'object') {
     throw new HttpError(400, 'invalid_backup', '썸바다 백업 파일이 아니에요.');
   }
   const order = [...CONTENT_TABLES, ...MEMBER_TABLES].filter((t) => Array.isArray(backup.tables[t]));
   if (!order.length) throw new HttpError(400, 'invalid_backup', '복원할 내용이 없어요.');
-  const preRestoreFile = autoBackup(db, backupsDir, now, Infinity, uploadsDir, 'pre-restore');
+  // buildBackup 은 콘텐츠 표를 늘 모두 넣고, 회원 표는 모두 넣거나 하나도 넣지 않는다. 일부만 든 파일은 연결이 어긋나므로 아무것도 바꾸지 않고 돌려보낸다.
+  if (CONTENT_TABLES.some((t) => !Array.isArray(backup.tables[t]))) throw new HttpError(400, 'invalid_backup', '홈페이지·콘텐츠 정보가 일부만 든 백업이라 되돌리지 않았어요.');
+  const memberCount = MEMBER_TABLES.filter((t) => Array.isArray(backup.tables[t])).length;
+  if (memberCount > 0 && memberCount < MEMBER_TABLES.length) throw new HttpError(400, 'invalid_backup', '회원 정보가 일부만 든 백업이라 되돌리지 않았어요.');
+  checkRestoredImageNames(backup.tables); // 이미지 이름·경로가 앱이 쓰는 모양인지 (DB 를 건드리기 전)
+  checkRestoredImageValues(backup.files); // DB 를 건드리기 전에 이미지 값부터 확인한다 (되돌리기 직전 백업도 만들지 않는다)
+  const preRestoreReport = {};
+  const preRestoreFile = autoBackup(db, backupsDir, now, Infinity, uploadsDir, 'pre-restore', preRestoreReport);
 
+  // 설정 표(app_settings)도 되돌려지므로 인증 방식(demo_mode·verify_mode)이 바뀔 수 있다. 되돌리기 전의 방식을 적어 두고 확정 전에 비교한다.
+  // 지금 DB 의 설정이 깨져 읽히지 않으면 '모름'(null)으로 두고 — 깨진 DB 도 정상 백업으로 되돌릴 수 있어야 한다 — 되돌린 뒤에는 옛 인증 기록을 지운다.
+  let verifyModeBefore = null;
+  try { verifyModeBefore = effectiveVerifyMode(db); } catch { /* 모름 */ }
+  let modeChanged = false;
+  let createdFiles = [];
+  let leftoverTemps = []; // 지우지 못한 임시 파일 (확정이 실패하면 오류 안내에 이름을 붙인다)
   db.exec('PRAGMA foreign_keys = OFF');
   try {
     db.exec('BEGIN');
     try {
+      // 회원 없는 백업이면 지금 약속이 그대로 남는다. 약속이 가리키는 장소를 미리 적어 두었다가, 같은 번호의 장소가 같은 곳인지 확정 전에 비교한다.
+      // 표를 지우기 전에 지금(되돌리기 직전)의 데이터 표시를 적어 둔다: 열려 있는 화면이 쥔 값이다. 지우고 넣고 나면 site_state 는 백업에 든 값이 된다.
+      const markerBefore = readDataMarker(db);
+      const pinnedVenues = order.includes('users') ? [] : db.prepare(`select distinct v.id, ${VENUE_SAME_KEYS.map((k) => `v.${k}`).join(', ')}
+        from venues v join appointments a on a.venue_id = v.id`).all();
       for (const t of [...order].reverse()) db.prepare(`delete from ${t}`).run();
       for (const t of order) {
         const cols = columnsOf(db, t);
         for (const row of backup.tables[t]) {
-          const keys = Object.keys(row).filter((k) => cols.has(k));
-          if (!keys.length) continue;
+          // 객체가 아니거나 아는 열이 하나도 없는 행은 건너뛰지 않고 되돌리기를 멈춘다 (아는 열과 모르는 열이 섞인 행은 아는 열만 넣는다).
+          const keys = row && typeof row === 'object' && !Array.isArray(row) ? Object.keys(row).filter((k) => cols.has(k)) : [];
+          if (!keys.length) throw new HttpError(400, 'invalid_backup', '읽을 수 없는 행이 든 백업이라 되돌리지 않았어요.');
           db.prepare(`insert into ${t}(${keys.join(',')}) values (${keys.map(() => '?').join(',')})`).run(...keys.map((k) => row[k]));
         }
       }
@@ -68,45 +298,86 @@ export function restoreBackup(db, backup, { uploadsDir, backupsDir }, now = Date
       const ver = pub && db.prepare('select doc from content_versions where version_no=?').get(Number(pub.value));
       const draft = db.prepare('select doc from content_draft where id=1').get();
       if (!ver || !draft) throw new Error('게시된 홈페이지나 초안이 없는 백업이에요');
-      validateDoc(pj(ver.doc, null));
-      validateDoc(pj(draft.doc, null));
+      // 이미지·링크 주소의 새 규칙(변형 표기 거절)은 건너뛴다: 그 규칙 전에 만든 백업을 되돌릴 수 없게 되면 안 된다 (그 밖의 검사는 그대로).
+      validateDoc(pj(ver.doc, null), { legacySrc: true });
+      validateDoc(pj(draft.doc, null), { legacySrc: true });
+      // 승인 대기로 되돌려진 초안은 보관한 요청 본문이 초안을 정리한 것과 같고 해시가 맞을 때만 대기로 둔다. 어긋났으면 그 요청을 비우고 편집 상태로 돌린다 (거절하지 않는다).
+      releaseBrokenRequest(db, { legacySrc: true });
       if (order.includes('users')) {
         // 회원을 바꿔 넣었으면 예전 로그인·인증번호는 다른 사람을 가리킬 수 있어서 모두 지웁니다.
         db.prepare('delete from user_sessions').run();
         db.prepare('delete from verifications').run();
       }
+      // 외래 키 검사는 위에서 껐으니, 확정하기 직전에 연결이 끊긴 곳이 없는지 확인합니다 (예: 회원 없는 백업으로 장소만 바뀌어 지금 약속의 장소가 사라지는 경우).
+      const broken = db.prepare('PRAGMA foreign_key_check').all();
+      if (broken.length) throw new HttpError(400, 'invalid_backup', brokenLinkMessage(broken));
+      // 번호가 이어져도 그 번호의 장소가 다른 곳이면 지금 약속이 엉뚱한 곳을 가리키게 된다.
+      for (const v of pinnedVenues) {
+        const after = db.prepare('select * from venues where id=?').get(v.id);
+        if (!after || VENUE_SAME_KEYS.some((k) => after[k] !== v[k])) throw new HttpError(400, 'invalid_backup', '이 백업으로 되돌리면 지금 약속의 장소가 다른 곳으로 바뀌어요.');
+      }
+      // 되돌린 설정 값이 읽히고 검사를 통과하는지 확인한다 (깨진 설정이 확정되면 그 뒤 인증·설정 읽기가 모두 실패한다).
+      checkRestoredSettings(db);
+      // 실제 인증 방식이 되돌리기 전과 다르면 이전 방식으로 받은 코드·토큰을 지운다. 설정과 함께 확정되거나 함께 취소되도록 확정 앞(트랜잭션 안)에서 한다.
+      modeChanged = verifyModeBefore === null || effectiveVerifyMode(db) !== verifyModeBefore;
+      if (modeChanged) deletePendingVerifications(db);
+      // 회원 포함 백업을 되돌리면 이미 지운 오래된 문의가 다시 들어올 수 있다. 같은 거래 안에서 바로 정리한다 (실패하면 되돌리기 전체가 취소된다. 로그만 남기고 성공으로 알리지 않는다).
+      if (order.includes('inquiries')) purgeOldInquiries(db, now);
+      // 되돌리기가 확정될 때마다 데이터 표시를 새 값으로 바꾼다 (같은 거래 안: 확정되면 함께, 취소되면 함께 취소). 백업 파일에 든 옛 표시가 되살아나지 않는다.
+      renewDataMarker(db, { avoid: [markerBefore], ...(pickMarker ? { pick: pickMarker } : {}) });
+      // 이미지 파일은 모든 검사를 통과한 뒤, 확정 바로 앞에서 쓴다. 거절된 되돌리기는 uploads/ 에 아무것도 남기지 않는다.
+      // 쓰다가 실패하거나 확정이 실패하면 DB 를 취소하고 이번 호출이 새로 만든 파일만 지운다 (이미 있던 파일은 건드리지 않는다).
+      ({ created: createdFiles, leftover: leftoverTemps } = writeRestoredFiles(backup.files, uploadsDir, io));
       db.exec('COMMIT');
     } catch (err) {
-      db.exec('ROLLBACK');
-      throw new HttpError(400, 'invalid_backup', `복원하지 못했어요: ${err.message}`);
+      let stuck = [];
+      try { if (db.isTransaction) db.exec('ROLLBACK'); } finally { stuck = [...leftoverTemps, ...removeFiles(createdFiles, { ...REAL_IO, ...io })]; }
+      if (err instanceof HttpError) {
+        err.message += leftoverNote(stuck); // 상태 코드와 오류 코드는 그대로 두고 안내만 덧붙인다
+        throw err;
+      }
+      throw new HttpError(400, 'invalid_backup', `복원하지 못했어요: ${err.message}${leftoverNote(stuck)}`);
     }
   } finally {
     db.exec('PRAGMA foreign_keys = ON');
   }
 
-  // 파일: media/ 와 profile/ 바로 아래만 허용 (경로 조작 방지)
-  for (const [key, b64] of Object.entries(backup.files || {})) {
-    const m = /^(media|profile)\/([A-Za-z0-9._-]+)$/.exec(key);
-    if (!m || m[2].startsWith('.') || !IMAGE_EXT.test(m[2])) continue;
-    const dir = join(uploadsDir, m[1]);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, basename(m[2])), Buffer.from(String(b64), 'base64'));
-  }
-  // 회원 포함 백업을 되돌리면 이미 지운 오래된 문의가 다시 들어올 수 있어서, 바로 한 번 정리합니다 (다음 정리는 최대 24시간 뒤).
-  if (order.includes('inquiries')) {
-    try { purgeOldInquiries(db, now); } catch (err) { console.error('[문의 정리 실패]', err.message); }
-  }
-  return { restoredTables: order, preRestoreFile };
+  // 여기까지 왔으면 되돌리기가 확정된 것이다 (실패하면 위에서 오류로 빠져나간다).
+  // 세대 번호는 회원 표가 든 백업을 되돌렸을 때만 올린다. 기다리는 중이던 요청이 쥐고 있는 번호(회원·대화방·매칭·약속 id)는 회원 표를 바꿔 넣을 때만 다른 곳을 가리키게 된다.
+  // 회원 없는 백업은 회원 표를 바꾸지 않으므로, 회원 번호를 쥔 요청이 엉뚱한 곳에 쓸 일은 없다 (그래서 이 번호로는 막지 않는다).
+  // 다만 되돌리기는 데이터 표시도 바꾸므로 (renewDataMarker), 계정 표시를 실은 회원 요청은 이 번호와 상관없이 다음 검사에서 409 data_restored 로 거절된다.
+  if (order.includes('users')) bumpDbEpoch(db);
+  bumpRestoreEpoch(db); // 모든 확정된 되돌리기: 파일을 받느라 기다리던 관리자 요청이 쓰기 앞에서 알아챈다 (middleware.js 의 recheckAdminOf)
+
+  // 확정된 뒤에 메모리의 평문 코드('관리자 확인' 방식)를 비운다. 인증 방식이 바뀌었거나, 회원을 바꿔 넣었으면 (방식이 그대로여도) 예전 코드는 다른 사람을 가리킬 수 있다.
+  if (modeChanged || order.includes('users')) clearPendingPlainCodes();
+
+  return { restoredTables: order, preRestoreFile, preRestoreFilesSkipped: Boolean(preRestoreReport.filesSkipped) };
 }
 
 /** 회원 포함 JSON 백업을 backups/ 에 파일로 남기고, 같은 종류는 최근 keep 개만 둡니다. */
-export function autoBackup(db, backupsDir, now = Date.now(), keep = 14, uploadsDir = null, prefix = 'auto') {
+export function autoBackup(db, backupsDir, now = Date.now(), keep = 14, uploadsDir = null, prefix = 'auto', report = null) {
   mkdirSync(backupsDir, { recursive: true });
   const data = buildBackup(db, { includeMembers: true, uploadsDir: uploadsDir || join(backupsDir, '__none__') }, now);
-  const file = join(backupsDir, `${prefix}-${stamp(now)}.json`);
-  writeFileSync(file, j(data));
+  if (report) report.filesSkipped = Boolean(data.filesSkipped); // 부르는 쪽이 감사 기록에 '이미지를 모두 뺐다'를 남길 수 있게 알린다 (반환값은 파일 경로 그대로)
+  // 같은 이름이 있으면 덮어쓰지 않고 -2, -3 … 을 붙인다. 번호는 같은 시각 파일 중 가장 큰 번호의 다음부터 센다
+  // (비어 있는 앞 번호를 다시 쓰면, 방금 만든 파일이 가장 오래된 것으로 보여 바로 지워진다).
+  // 쓰기는 'wx' 로 한다: 이미 있으면 쓰지 않고 EEXIST 를 내므로 확인과 쓰기가 한 번에 이뤄진다.
+  const at = stamp(now);
+  const sameStamp = readdirSync(backupsDir).map((f) => BACKUP_FILE_RE.exec(f)).filter((m) => m && m[1] === prefix && m[2] === at);
+  let file = null;
+  for (let n = sameStamp.length ? Math.max(...sameStamp.map((m) => Number(m[3] ?? 1))) + 1 : 1; n <= MAX_NAME_SUFFIX && !file; n++) {
+    const candidate = join(backupsDir, `${prefix}-${at}${n > 1 ? `-${n}` : ''}.json`);
+    try {
+      writeFileSync(candidate, j(data), { flag: 'wx' });
+      file = candidate;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+  }
+  if (!file) throw new Error('같은 시각의 백업 이름이 모두 쓰였어요');
   if (Number.isFinite(keep)) {
-    const mine = readdirSync(backupsDir).filter((f) => f.startsWith(`${prefix}-`) && f.endsWith('.json')).sort();
+    const mine = readdirSync(backupsDir).filter((f) => BACKUP_FILE_RE.exec(f)?.[1] === prefix).sort(compareBackupNames);
     for (const old of mine.slice(0, Math.max(0, mine.length - keep))) unlinkSync(join(backupsDir, old));
   }
   return file;
@@ -115,8 +386,8 @@ export function autoBackup(db, backupsDir, now = Date.now(), keep = 14, uploadsD
 /** 지금 DB 를 하나의 SQLite 파일로 복사해 경로를 돌려줍니다. */
 export function dbSnapshotPath(db, dir, now = Date.now()) {
   mkdirSync(dir, { recursive: true });
-  const file = join(dir, `snapshot-${stamp(now)}-${process.pid}.db`);
-  if (existsSync(file)) unlinkSync(file);
+  // 이름 끝의 무작위 값 덕분에 같은 초의 다른 요청과 이름이 겹치지 않는다 (겹치면 남의 파일을 지우거나 덮게 된다). 같은 이름이 이미 있으면 VACUUM INTO 가 실패한다.
+  const file = join(dir, `snapshot-${stamp(now)}-${process.pid}-${randomBytes(6).toString('hex')}.db`);
   db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
   return file;
 }

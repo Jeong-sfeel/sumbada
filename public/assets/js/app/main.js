@@ -1,8 +1,11 @@
 // 회원 앱 — 화면 틀(사이드바·탭바), 주소별 화면 전환, 새 소식 확인(5초마다)
-import { api } from '../common/api.js';
+import { api, setActor, failAccountChanged, isAccountLocked } from '../common/api.js';
 import { $, $$, esc, toast } from '../common/dom.js';
 import { ICONS } from '../common/icons.js';
 import { avatarOf } from './ui.js';
+import { createViewTracker } from '../../../shared/edit-guard.js';
+import { accountLockFor, isAccountChangedError } from '../../../shared/member-guard.js';
+import { logout } from './logout.js';
 
 const NAV = [
   { key: 'today', href: '/app/today', label: '오늘의 추천', icon: 'today' },
@@ -21,7 +24,10 @@ const ROUTES = [
 ];
 
 const root = document.getElementById('root');
-const app = { me: null, aiMode: 'basic', demoMode: true, cleanup: null, knownMatches: null, since: 0 };
+// 화면 번호 (관리자 화면과 같은 방식): 화면을 바꿀 때마다 번호를 올리고, 화면이 받는 navigate·setCleanup·isActive 는 자기 번호에 묶는다.
+// 떠난 화면의 늦은 응답이 이동하거나, 늦게 켠 타이머·수신기의 정리 함수를 덮어쓰지 못한다.
+const views = createViewTracker();
+const app = { me: null, actor: null, aiMode: 'basic', demoMode: true, cleanup: null, knownMatches: null, since: 0 };
 
 function layout() {
   const u = app.me;
@@ -42,9 +48,7 @@ function layout() {
     </div>
     <nav class="tabbar" aria-label="회원 메뉴">${navLinks('')}</nav>
   </div>`;
-  $('[data-logout]', root).addEventListener('click', async () => {
-    try { await api('/api/auth/logout', { method: 'POST' }); } finally { location.href = '/'; }
-  });
+  $('[data-logout]', root).addEventListener('click', () => logout()); // [마이페이지]의 단추와 같은 함수 (app/logout.js)
 }
 
 export function navigate(path, { replace = false } = {}) {
@@ -54,6 +58,10 @@ export function navigate(path, { replace = false } = {}) {
 
 export async function refreshMe() {
   const r = await api('/api/auth/me');
+  // 이 화면을 연 뒤 다른 계정으로 로그인했거나, 같은 번호인데 데이터가 백업으로 되돌려졌다 (/api/auth/* 는 서버의 계정 확인에서 빠진다):
+  // app.me 를 덮지 않고 화면을 잠근다.
+  const lock = accountLockFor(app.me, r.user, app.actor, r.actor);
+  if (lock) throw failAccountChanged(lock.message, lock.code);
   app.me = r.user;
   const img = $('[data-me-photo]', root);
   if (img) img.src = avatarOf(app.me);
@@ -63,6 +71,8 @@ export async function refreshMe() {
 }
 
 async function route() {
+  if (isAccountLocked()) return; // 잠금 안내가 떠 있다: 화면을 비우거나 다시 그리지 않는다 (뒤로 가기·결정 뒤 이동도 같은 길로 적던 글을 지우지 못한다)
+  const viewId = views.enter(); // 화면 모듈을 불러오기 전에 번호를 올린다: 이 순간부터 이전 화면의 navigate·setCleanup 은 무시된다
   if (app.cleanup) { try { app.cleanup(); } catch { /* 무시 */ } app.cleanup = null; }
   let path = location.pathname.replace(/\/+$/, '') || '/app';
   if (path === '/app') {
@@ -83,11 +93,20 @@ async function route() {
   const params = path.match(r.re).slice(1);
   try {
     const mod = await import(`./pages/${r.page}.js`);
-    const ctx = { main, me: app.me, aiMode: app.aiMode, demoMode: app.demoMode, params, navigate, refreshMe, setCleanup: (fn) => { app.cleanup = fn; } };
+    if (!views.isCurrent(viewId)) return; // 불러오는 사이 다른 화면으로 갔다
+    const ctx = {
+      main, me: app.me, aiMode: app.aiMode, demoMode: app.demoMode, params, refreshMe,
+      navigate: views.scoped(viewId, navigate), // 떠난 화면의 늦은 응답이 부른 이동은 무시한다
+      setCleanup: views.scopedCleanup(viewId, (fn) => { app.cleanup = fn; }), // 떠난 화면이 늦게 넘긴 정리 함수는 맡지 않고 바로 실행한다
+      isActive: () => views.isCurrent(viewId),
+    };
     await mod.render(ctx);
+    if (!views.isCurrent(viewId)) return;
     main.focus({ preventScroll: true });
     window.scrollTo(0, 0);
   } catch (err) {
+    if (!views.isCurrent(viewId)) return; // 떠난 화면의 오류는 새 화면 자리에 그리지 않는다
+    if (isAccountChangedError(err)) return; // 화면 전체 잠금 안내(api.js)가 떠 있다: 그 위에 오류 화면을 그리지 않는다 (적던 글을 남겨 둔다)
     if (err.status === 401) { location.href = `/login?next=${encodeURIComponent(location.pathname)}`; return; }
     main.innerHTML = `<div class="empty"><p class="empty-title">화면을 불러오지 못했어요</p><p class="empty-desc">${esc(err.message)}</p><button class="btn btn-ghost btn-sm" type="button" onclick="location.reload()">다시 시도</button></div>`;
   }
@@ -122,12 +141,16 @@ document.addEventListener('click', (ev) => {
   if (a.getAttribute('href') !== location.pathname) navigate(a.getAttribute('href'));
 });
 window.addEventListener('popstate', route);
+// 폼·창 안에 남긴 안내(data-keep-note)의 [새로 고침]: 사용자가 누를 때만 화면을 새로 읽는다.
+document.addEventListener('click', (ev) => { if (ev.target.closest('[data-reload]')) location.reload(); });
 
 (async () => {
   try {
     const r = await api('/api/auth/me');
     if (!r.user) { location.href = `/login?next=${encodeURIComponent(location.pathname)}`; return; }
     app.me = r.user;
+    app.actor = r.actor; // 화면을 연 때의 계정 표시: 다시 읽은 /me 의 표시와 견줄 때 쓴다 (common/api.js 의 값과 같은 값)
+    setActor(r.actor); // 서버가 준 계정 표시를 그대로 고정한다 (번호만이 아니라 데이터 표시도 들어 있다): 이 뒤의 모든 요청에 머리글이 붙고, 다른 계정으로 로그인됐거나 백업으로 되돌려졌으면 서버가 409 로 거절한다
     app.aiMode = r.aiMode;
     app.demoMode = r.demoMode;
   } catch (err) {

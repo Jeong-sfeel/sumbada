@@ -25,6 +25,9 @@
 
 /* 편집기 3단 */
 .editor { display: grid; grid-template-columns: 300px minmax(0, 1fr) minmax(0, 1.05fr); gap: 18px; align-items: start; }
+/* 두 칸짜리 편집 화면. 인라인 style 로 칸을 정하면 아래 좁은 화면 규칙이 지므로 클래스로 둔다 */
+.editor.editor-design { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
+.editor.editor-posts { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); }
 .editor-col { min-width: 0; }
 .sec-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .sec-item { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 10px 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); cursor: pointer; }
@@ -48,6 +51,7 @@
 .dirty { font-size: var(--fs-xs); font-weight: 700; color: var(--warn); }
 .lock-banner { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 14px 16px; border-radius: var(--radius-md); background: var(--warn-soft); color: var(--warn-ink); font-size: var(--fs-md); margin-bottom: 14px; }
 .lock-banner .btn { margin-left: auto; }
+.lock-banner svg { width: 18px; height: 18px; flex: none; } /* 아이콘 크기를 정하지 않으면 띠를 가득 채운다 */
 .lock-banner-accent { background: var(--accent-soft); color: var(--accent-strong); } /* 반려 사유 띠 */
 
 /* 폼 빌더 */
@@ -97,12 +101,13 @@
 @media (max-width: 1280px) {
   .editor { grid-template-columns: 240px minmax(0, 1fr); }
   .editor .preview-col { grid-column: 1 / -1; }
+  .editor.editor-design { grid-template-columns: 1fr; } /* 미리보기가 아래로 내려가므로 설정 칸이 한 줄을 다 쓴다 */
   .preview-frame { height: 640px; }
 }
 @media (max-width: 960px) {
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dash-grid { grid-template-columns: 1fr; }
-  .editor { grid-template-columns: 1fr; }
+  .editor, .editor.editor-design, .editor.editor-posts { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
   .admin .app-side { display: none; position: fixed; inset: 0 auto 0 0; z-index: 60; box-shadow: var(--shadow-lg); }

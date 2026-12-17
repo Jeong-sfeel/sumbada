@@ -1,6 +1,6 @@
 // AI 인터뷰 — 13개 질문으로 프로필을 채우고 자기소개 초안을 만듭니다
 import { HttpError, str } from '../lib/http.js';
-import { j, pj, tx } from '../db.js';
+import { j, pj, tx, dbEpoch, assertDbEpoch } from '../db.js';
 import { KEYWORDS, FEATURE_KEYS, FEATURE_LABELS } from '../../public/shared/labels.js';
 import { initModelFromInterview, saveModel } from './learning.js';
 import { hydrateUser, ageOf } from './features.js';
@@ -90,20 +90,67 @@ export function interviewState(db, userId) {
   };
 }
 
-export async function answerInterview(db, userId, answer, { agent, now = Date.now() } = {}) {
+/** 보낸 답이 저장된 마지막 질문의 답과 같은지 (여러 개 고르는 질문은 순서를 가리지 않는다). 형식이 틀린 답은 같은 답이 아니다. */
+function sameAsStoredLastAnswer(db, userId, answer) {
+  const lastStep = INTERVIEW_STEPS.at(-1);
+  const stored = answeredKeys(db, userId).filter((r) => r.step_key === lastStep.key).at(-1);
+  if (!stored) return false;
+  let display;
+  try { display = normalizeAnswer(lastStep, answer); } catch { return false; }
+  if (lastStep.kind === 'multi') return [...display.split(', ')].sort().join('|') === [...String(stored.content).split(', ')].sort().join('|');
+  return display === stored.content;
+}
+
+/**
+ * step: 화면이 답하는 질문의 열쇠 (선택). 있으면 서버의 지금 질문과 같을 때만 받는다 — 다른 창에서 이미 답한 질문에 옛 창이 답을 보내면, 그 답이 다음 질문의 답으로 들어가지 않게 409 interview_step_changed.
+ * 없으면 (화면이 아닌 호출) 서버의 지금 질문의 답으로 받는다. 마지막 답을 다시 보내는 길(지금 질문이 없고 초안이 없을 때)은 마지막 질문의 열쇠를 지금 질문으로 본다. 그 길에서 step 이 있으면 저장된 마지막 답과 같은 답일 때만 이어 가고, 다른 답이면 409 interview_step_changed 다.
+ * 읽기·확인·쓰기 사이에 await 가 없다 (동기 구간).
+ */
+export async function answerInterview(db, userId, answer, { agent, now = Date.now(), step: seenStep, guard } = {}) {
   const state = interviewState(db, userId);
+  if (seenStep !== undefined && seenStep !== (state.step?.key ?? INTERVIEW_STEPS.at(-1).key)) {
+    throw new HttpError(409, 'interview_step_changed', '이미 답한 질문이에요. 화면을 새로 고쳐 주세요.');
+  }
   const step = INTERVIEW_STEPS[state.index];
-  if (!step) throw new HttpError(409, 'interview_finished', '인터뷰가 이미 끝났어요.');
+  if (!step) {
+    // 마지막 답은 이미 저장됐다. 초안이 있거나 이미 저장(accept)까지 마쳤으면 끝난 인터뷰다.
+    // 초안이 아직 없으면 (초안 만들기가 실패했거나, 만드는 사이 백업 되돌리기가 끼어들었다) 같은 마지막 답을 다시 보낸 것으로 보고 초안을 다시 만들어 준다.
+    // 새 답으로 저장하지 않는다.
+    if (state.draft || state.done) throw new HttpError(409, 'interview_finished', '인터뷰가 이미 끝났어요.');
+    // 화면이 마지막 질문의 열쇠(step)를 달고 보냈으면, 저장된 마지막 답과 같은 답일 때만 '다시 보낸 것'으로 본다. 다른 답이면 다른 창에서 이미 답한 질문이다 (쓰지 않는다).
+    if (seenStep !== undefined && !sameAsStoredLastAnswer(db, userId, answer)) {
+      throw new HttpError(409, 'interview_step_changed', '이미 답한 질문이에요. 화면을 새로 고쳐 주세요.');
+    }
+    return finishInterview(db, userId, { agent, now, before: messages(db, userId).length, guard });
+  }
   const display = normalizeAnswer(step, answer);
   const before = messages(db, userId).length;
-  addMessage(db, userId, 'user', step.key, display, now);
   const next = INTERVIEW_STEPS[state.index + 1];
   if (next) {
+    addMessage(db, userId, 'user', step.key, display, now);
     addMessage(db, userId, 'bada', next.key, next.question, now);
     return { messages: messages(db, userId).slice(before), step: publicStep(next), done: false };
   }
+  // 마지막 답: 답 저장과 프로필·학습 시작값 저장은 한 묶음이다 (답만 남고 프로필이 안 채워지는 일이 없다). 프로필·학습값은 이때 한 번만 저장한다.
+  tx(db, () => {
+    addMessage(db, userId, 'user', step.key, display, now);
+    saveInterviewResult(db, userId, now);
+  });
+  return finishInterview(db, userId, { agent, now, before, guard });
+}
 
-  // 마지막 답: 프로필 저장 → 학습 초기 가중치 → 자기소개 초안
+/**
+ * 인터뷰 화면을 (다시) 열 때: 마지막 답까지 저장됐는데 초안이 없으면 초안을 만들어 둔다.
+ * 이미 초안이 있거나 답이 덜 찼거나 저장까지 마쳤으면 아무것도 하지 않는다.
+ */
+export async function resumeInterview(db, userId, { agent, now = Date.now(), guard } = {}) {
+  const state = interviewState(db, userId);
+  if (state.step || state.draft || state.done) return null;
+  return finishInterview(db, userId, { agent, now, before: messages(db, userId).length, guard });
+}
+
+/** 인터뷰 답을 읽어 프로필 값으로 바꾼다 (프로필 저장과 초안 만들기가 같은 계산을 쓴다). */
+function interviewFacts(db, userId, now) {
   const a = parseAnswers(answeredKeys(db, userId));
   const row = hydrateUser(db.prepare('select * from users where id=?').get(userId));
   const age = ageOf(row.birth_year, new Date(now).getFullYear());
@@ -112,15 +159,30 @@ export async function answerInterview(db, userId, answer, { agent, now = Date.no
   const lifestyle = { drink: a.drink, smoke: a.smoke };
   const pref = { ageMin: age - a.ageRange, ageMax: age + a.ageRange };
   const important = (a.important || []).map((label) => FEATURE_KEYS.find((k) => FEATURE_LABELS[k] === label)).filter(Boolean);
-  tx(db, () => {
-    db.prepare('update users set traits=?, vals=?, lifestyle=?, pref=?, keywords=? where id=?')
-      .run(j(traits), j(vals), j(lifestyle), j(pref), j(a.keywords), userId);
-    saveModel(db, userId, initModelFromInterview(important), now);
-  });
+  return { a, row, age, traits, vals, lifestyle, pref, important };
+}
+
+/** 프로필(성향·가치관·생활·선호 나이·관심사)과 학습 초기 가중치를 저장한다. 마지막 답을 처음 받을 때만 부른다 (답 저장과 한 묶음, 트랜잭션 안). */
+function saveInterviewResult(db, userId, now) {
+  const { a, traits, vals, lifestyle, pref, important } = interviewFacts(db, userId, now);
+  db.prepare('update users set traits=?, vals=?, lifestyle=?, pref=?, keywords=? where id=?')
+    .run(j(traits), j(vals), j(lifestyle), j(pref), j(a.keywords), userId);
+  saveModel(db, userId, initModelFromInterview(important), now);
+}
+
+/** 마지막 답 뒤: 자기소개 초안만 만든다. 프로필·학습값은 건드리지 않는다 (같은 답으로 여러 번 불러도 안전하다). */
+async function finishInterview(db, userId, { agent, now, before, guard }) {
+  const { a, row, age, traits, vals, lifestyle } = interviewFacts(db, userId, now);
+  const epoch = dbEpoch(db); // 기다리는 사이 백업 되돌리기가 확정되면 아래 쓰기는 옛 번호로 엉뚱한 곳에 들어간다
   const draft = await agent.draftProfile({
     nickname: row.nickname, district: row.district, age, jobType: row.job_type, traits, keywords: a.keywords,
     weekend: a.weekend, values: vals, lifestyle, ideal: a.ideal,
   });
+  assertDbEpoch(db, epoch); // 달라졌으면 쓰지 않고 409 (같은 답을 다시 보내거나 화면을 다시 열면 초안을 다시 만든다)
+  if (guard) guard(); // 기다리는 사이 로그아웃·정지됐으면 (라우트가 넘긴 로그인 재확인) 초안을 쓰지 않고 그 오류로 끝낸다. 이 뒤 쓰기까지 기다림 없음
+  // 기다리는 사이 같은 요청이 먼저 초안을 넣었으면 또 넣지 않는다 (finish·draft 줄이 두 번 들어가지 않게).
+  const existing = messages(db, userId).filter((m) => m.step_key === 'draft').at(-1);
+  if (existing) return { messages: messages(db, userId).slice(before).filter((m) => m.step_key !== 'draft'), step: null, done: true, draft: pj(existing.content, null) };
   addMessage(db, userId, 'bada', 'finish', '고마워요! 들려준 이야기로 자기소개와 이상형 초안을 만들었어요. 마음에 들게 고친 뒤 저장해 주세요.', now);
   addMessage(db, userId, 'bada', 'draft', j(draft), now);
   return { messages: messages(db, userId).slice(before).filter((m) => m.step_key !== 'draft'), step: null, done: true, draft };
@@ -129,6 +191,12 @@ export async function answerInterview(db, userId, answer, { agent, now = Date.no
 export function acceptDraft(db, userId, { intro, idealType }) {
   const i = str(intro, { min: 1, max: 500, field: 'intro' });
   const t = str(idealType, { min: 1, max: 500, field: 'idealType' });
-  if (answeredKeys(db, userId).length < INTERVIEW_STEPS.length) throw new HttpError(409, 'interview_incomplete', '인터뷰를 먼저 끝내 주세요.');
-  db.prepare('update users set intro=?, ideal_type=?, interview_done=1 where id=?').run(i, t, userId);
+  // 읽기·확인·쓰기는 한 트랜잭션이다. 이미 인터뷰를 마친 회원이 다시 보내면 지금 소개를 덮지 않는다 (마이페이지에서 고친 소개가 인터뷰 초안으로 되돌아가지 않게).
+  tx(db, () => {
+    if (db.prepare('select interview_done from users where id=?').get(userId)?.interview_done) {
+      throw new HttpError(409, 'interview_already_done', '이미 인터뷰를 마쳤어요. 자기소개는 마이페이지에서 고칠 수 있어요.');
+    }
+    if (answeredKeys(db, userId).length < INTERVIEW_STEPS.length) throw new HttpError(409, 'interview_incomplete', '인터뷰를 먼저 끝내 주세요.');
+    db.prepare('update users set intro=?, ideal_type=?, interview_done=1 where id=?').run(i, t, userId);
+  });
 }

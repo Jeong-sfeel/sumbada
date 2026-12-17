@@ -1,9 +1,10 @@
 // 공개 API — 홈페이지 문서, 게시판, 문의, 아바타
 import { Router } from 'express';
-import { ah, HttpError, str } from '../lib/http.js';
+import { ah, HttpError, str, cutChars } from '../lib/http.js';
 import { getPublished, getDraft, getVersion, filterVisible } from '../services/cms.js';
 import { listPublishedPosts, getPublishedPost } from '../services/posts.js';
-import { loadAdmin } from '../auth/middleware.js';
+import { loadAdmin, MUST_CHANGE_PASSWORD_MESSAGE } from '../auth/middleware.js';
+import { can } from '../auth/roles.js';
 import { escapeHtml } from '../../public/shared/escape.js';
 import { hashSeed } from '../lib/rng.js';
 
@@ -20,7 +21,11 @@ export function publicRouter() {
       const { version, doc } = getPublished(db);
       return res.json({ version, doc: filterVisible(doc, now()) });
     }
-    if (!loadAdmin(req)) throw new HttpError(403, 'preview_forbidden', '미리보기는 관리자만 볼 수 있어요.');
+    // 미리보기는 홈페이지를 편집할 수 있는 관리자(content.edit)만, 첫 비밀번호를 바꾼 뒤에 볼 수 있다.
+    const admin = loadAdmin(req);
+    if (!admin) throw new HttpError(403, 'preview_forbidden', '미리보기는 관리자만 볼 수 있어요.');
+    if (admin.must_change_pw) throw new HttpError(403, 'must_change_password', MUST_CHANGE_PASSWORD_MESSAGE);
+    if (!can(admin.role, 'content.edit')) throw new HttpError(403, 'preview_forbidden', '미리보기는 홈페이지를 편집할 수 있는 관리자만 볼 수 있어요.');
     if (preview === 'draft') return res.json({ preview: 'draft', doc: filterVisible(getDraft(db).doc, now()) });
     const m = /^v(\d+)$/.exec(preview);
     if (!m) throw new HttpError(400, 'invalid_preview', '미리보기 값이 올바르지 않아요.');
@@ -30,7 +35,7 @@ export function publicRouter() {
   r.get('/api/posts', ah(async (req, res) => {
     const { db } = req.app.locals.ctx;
     const category = ['notice', 'event', 'tip'].includes(req.query.category) ? req.query.category : '';
-    res.json(listPublishedPosts(db, { category, q: String(req.query.q || '').slice(0, 50), page: req.query.page }));
+    res.json(listPublishedPosts(db, { category, q: cutChars(req.query.q || '', 50), page: req.query.page }));
   }));
 
   r.get('/api/posts/:id', ah(async (req, res) => {

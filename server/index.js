@@ -9,6 +9,9 @@ import { seedIfEmpty } from './seed/index.js';
 import { AdminPasswordError } from './auth/admin-password-policy.js';
 import { createAgent } from './ai/agent.js';
 import { HttpError } from './lib/http.js';
+import { isImageName } from './lib/image-names.js';
+import { loadUser, loadAdmin } from './auth/middleware.js';
+import { can } from './auth/roles.js';
 import { pagesRouter } from './routes/pages.js';
 import { publicRouter } from './routes/public.js';
 import { authRouter } from './routes/auth.js';
@@ -55,8 +58,34 @@ export async function createApp(opts = {}) {
   app.use('/assets', express.static(join(ROOT, 'public', 'assets'), { maxAge: '1h' }));
   app.use('/shared', express.static(join(ROOT, 'public', 'shared'), { maxAge: '1h' }));
   app.get('/vendor/chart.umd.js', (req, res) => res.sendFile(join(ROOT, 'node_modules', 'chart.js', 'dist', 'chart.umd.js')));
-  app.use('/uploads/media', express.static(join(uploadsDir, 'media'), { maxAge: '1d', fallthrough: false }));
-  app.use('/uploads/profile', express.static(join(uploadsDir, 'profile'), { maxAge: '1d', fallthrough: false }));
+  // 업로드 파일은 표가 '지금' 가리키는 것만 내준다 (폴더에 파일이 남아 있어도 표에서 빠졌으면 열리지 않는다).
+  // 요청한 이름이 이미지 이름 규칙(server/lib/image-names.js)에 맞고, 표에 그 이름이 있을 때만 다음으로 넘긴다. 아니면 없는 파일과 같은 404.
+  // 주소의 파일 이름 자리에 % 가 있으면 (풀기 전 원래 주소 기준) 404 다: 풀어서 보면 사용 검사(미디어 보관함의 '사용 중')가 보는 주소와 달라져서, 쓰이는 이미지가 경고 없이 지워질 수 있다.
+  const notFound = () => new HttpError(404, 'not_found', '파일을 찾을 수 없어요.');
+  const uploadName = (req) => {
+    const name = req.path.slice(1); // req.path 는 풀기 전 주소다 ('/' 로 시작)
+    return !name.includes('%') && isImageName(name) ? name : null;
+  };
+  app.use('/uploads/media', (req, res, next) => {
+    const name = uploadName(req);
+    if (name && db.prepare('select 1 from media where filename=?').get(name)) return next();
+    return next(notFound());
+  }, express.static(join(uploadsDir, 'media'), { maxAge: '1d', fallthrough: false }));
+  // 프로필 사진은 로그인한 회원(이용 중인 계정만 — requireUser 와 같은 기준)이나, 회원 목록을 볼 수 있는 관리자(첫 비밀번호를 바꾼 뒤이고 members.view 권한이 있을 때 — requireAdmin('members.view') 와 같은 기준)에게만,
+  // 그리고 그 파일이 지금 어떤 회원의 photo_path 일 때만 준다.
+  // 아니면 없는 파일과 똑같이 404 (파일이 있는지도 알려 주지 않는다). 공유 캐시에 남지 않도록 private 으로 둔다.
+  app.use('/uploads/profile', (req, res, next) => {
+    const user = loadUser(req);
+    const admin = loadAdmin(req);
+    const adminOk = Boolean(admin) && !admin.must_change_pw && can(admin.role, 'members.view');
+    if (!((user && user.status === 'active') || adminOk)) return next(notFound());
+    const name = uploadName(req);
+    if (name && db.prepare('select 1 from users where photo_path=?').get(`/uploads/profile/${name}`)) return next();
+    return next(notFound());
+  }, express.static(join(uploadsDir, 'profile'), {
+    maxAge: '1d', fallthrough: false,
+    setHeaders: (res) => { res.setHeader('Cache-Control', 'private, max-age=86400'); res.setHeader('Vary', 'Cookie'); },
+  }));
 
   // API · 화면
   app.use(publicRouter());
@@ -101,8 +130,9 @@ export async function createApp(opts = {}) {
   if (opts.autoBackup !== false) {
     const run = () => {
       try {
-        const file = autoBackup(db, backupsDir, now(), 14, uploadsDir);
-        logAudit(db, { actorType: 'system', action: 'backup.auto', detail: { file: file.split(/[\\/]/).pop() } }, now());
+        const report = {};
+        const file = autoBackup(db, backupsDir, now(), 14, uploadsDir, 'auto', report);
+        logAudit(db, { actorType: 'system', action: 'backup.auto', detail: { file: file.split(/[\\/]/).pop(), ...(report.filesSkipped ? { filesSkipped: true } : {}) } }, now());
       } catch (err) {
         console.error('[자동 백업 실패]', err.message);
       }
@@ -131,8 +161,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exit(1);
   }
   const { app, agent, config } = started;
-  const port = config.port;
-  app.listen(port, () => {
+  const { port, host } = config;
+  app.listen(port, host, (err) => {
+    // 포트가 이미 쓰이는 등 듣기를 시작하지 못하면 '켜졌어요' 라고 하지 않고 알린 뒤 멈춘다 (E2E·reset 이 남의 서버를 우리 서버로 오해하지 않게).
+    if (err) {
+      console.error(`서버를 시작하지 못했어요 (${host || '모든 주소'}:${port}): ${err.message}`);
+      process.exit(1);
+    }
     console.log(`\n🌊 썸바다 서버가 켜졌어요 → http://localhost:${port}`);
     console.log(`   관리자 화면 → http://localhost:${port}/admin  (관리자 비밀번호는 .env 에 정한 값)`);
     console.log(`   AI 바다: ${agent.mode === 'claude' ? `Claude 연결됨 (${agent.model})` : '기본 모드 (API 키 없음)'}\n`);

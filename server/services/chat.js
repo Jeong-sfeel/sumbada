@@ -1,6 +1,6 @@
 // 매칭 대화
 import { HttpError } from '../lib/http.js';
-import { j, pj } from '../db.js';
+import { j, pj, dbEpoch } from '../db.js';
 import { filterMessage } from './filter.js';
 import { getMatchFor, partnerOf } from './matching.js';
 import { enqueue, registerHandler } from './counterpart.js';
@@ -61,9 +61,18 @@ registerHandler('reply', (db, row, now, ctx = {}) => {
   if (!persona) return;
   const last = db.prepare('select body from messages where match_id=? and sender_id=? order by id desc limit 1').get(row.ref_id, row.target_id);
   const write = (text) => insertMessage(db, row.ref_id, row.demo_id, text, filterMessage(text), Date.now() > now ? Date.now() : now);
+  const epoch = dbEpoch(db); // 답장을 기다리는 사이 백업 되돌리기가 확정되면 옛 대화방 번호로 쓰지 않는다 (조용히 버린다)
   const out = ctx.agent?.demoReply ? ctx.agent.demoReply(persona, last?.body || '') : fallbackReply(persona, last?.body || '');
   if (out && typeof out.then === 'function') {
-    out.then(write).catch(() => write(fallbackReply(persona, last?.body || '')));
+    out.then((text) => { if (dbEpoch(db) === epoch) write(text); })
+      .catch(() => {
+        // 이 안의 쓰기는 기다리는 곳이 없으니, 실패해도 프로세스가 죽지 않게 감싼다.
+        try {
+          if (dbEpoch(db) === epoch) write(fallbackReply(persona, last?.body || ''));
+        } catch (err) {
+          console.error('[데모 상대] 답장 저장 실패:', err.message);
+        }
+      });
   } else {
     write(out || fallbackReply(persona, last?.body || ''));
   }

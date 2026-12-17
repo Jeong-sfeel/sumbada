@@ -75,3 +75,13 @@ test('labels', () => {
   assert.equal(PASS_REASONS.distance, '거리가 멀어요');
   assert.equal(FEEDBACK_TAGS.length, 5);
 });
+
+test('homepage seed text matches the real signup and the real retention promise', async () => {
+  const about = DEFAULT_SITE_DOC.sections.find((s) => s.type === 'about').data.cards.find((c) => c.title === '등록 어시스트');
+  assert.equal(about.items, '단계별 가입·휴대폰 인증 안내\n빠뜨린 항목은 바로 알려 줌\n부산 활동 지역 선택');
+  const tracks = DEFAULT_SITE_DOC.sections.find((s) => s.type === 'tracks').data.aTiles.find((t) => t.title === '등록 어시스트');
+  assert.equal(tracks.sub, '단계별 가입 안내');
+  assert.equal(tracks.detail, '휴대폰 인증부터 기본 정보까지 한 단계씩 안내해요. 빠뜨린 항목이 있으면 바로 알려 줘요. 가입을 마치면 바다가 인터뷰로 프로필 채우기를 도와요.');
+  const contact = DEFAULT_SITE_DOC.sections.find((s) => s.type === 'contact').data;
+  assert.equal(contact.privacyNote, '문의 답변을 위해 이름과 연락처를 받으며, 처리 후 1년이 지나면 지웁니다. 그 전에 만든 서버 백업 파일에는 사본이 남을 수 있어요.');
+});

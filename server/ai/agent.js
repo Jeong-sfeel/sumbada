@@ -2,11 +2,14 @@
 // 모든 메서드는 Claude 가 실패·지연·검증 실패하면 기본 모드 결과를 돌려줍니다.
 import { createClaudeClient, claudeText, claudeJSON, claudeToolLoop, betaTool, DEFAULT_MODEL } from './claude.js';
 import * as fb from './fallback.js';
-import { runTool } from './tools.js';
-import { SLOT_KIND } from '../services/places.js';
+import { runTool, assertToolAccess } from './tools.js';
+import { SLOT_KIND, VENUE_SAME_KEYS, venueSnapshot } from '../services/places.js';
+import { COORDINATE_CHANGED } from '../services/appointments.js';
+import { HttpError } from '../lib/http.js';
 import { getMatchFor, partnerOf } from '../services/matching.js';
 import { hydrateUser, ageOf } from '../services/features.js';
 import { dayKey } from '../lib/time.js';
+import { assertDbEpoch } from '../db.js';
 
 const TIMEOUT_MS = 15000;
 
@@ -19,11 +22,15 @@ function withTimeout(promise, ms = TIMEOUT_MS) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+// 조율을 기본 모드 결과로 덮지 않고 그대로 끝내는 오류: 되돌리기가 끼어듦(data_changed), 대화방 참여자 아님·차단·정지(보안·안전), 장소 값이 바뀜(coordinate_changed).
+// Claude 호출이 도구의 오류를 삼켜도 이 오류들은 다시 던진다.
+const STOP_CODES = new Set(['data_changed', 'not_participant', 'blocked', 'member_inactive', 'coordinate_changed']);
+
 const warn = (what, err) => console.warn(`[바다] Claude ${what} 실패 → 기본 모드로 응답:`, err?.message || err);
 const clip = (s, n) => [...String(s ?? '')].slice(0, n).join('').trim();
 
-function basicCoordinate(db, matchId, userId, now) {
-  const ctx = { userId, matchId, now };
+function basicCoordinate(db, matchId, userId, now, epoch) {
+  const ctx = { userId, matchId, now, epoch };
   const { slots } = runTool(db, 'compare_schedules', {}, ctx);
   let places = [];
   let chosen = null;
@@ -32,7 +39,8 @@ function basicCoordinate(db, matchId, userId, now) {
     if (!places.length) places = runTool(db, 'search_places', {}, ctx).places;
     if (places.length) chosen = { slotKey: slots[0], venueId: places[0].id };
   }
-  return { proposal: chosen, message: fb.coordinateMessage({ slots, places, chosen }), slots, places, mode: 'basic' };
+  // venueCheck: 조율이 본 장소의 이름·구·종류·좌표. 저장 직전에 장소 줄과 다시 비교한다 (proposal 에 섞지 않는다 — proposal 은 그대로 저장·응답으로 나간다).
+  return { proposal: chosen, message: fb.coordinateMessage({ slots, places, chosen }), slots, places, mode: 'basic', venueCheck: chosen ? venueSnapshot(db, chosen.venueId) : null };
 }
 
 export function createAgent({ db, apiKey = '', model = '', client = null } = {}) {
@@ -78,36 +86,60 @@ export function createAgent({ db, apiKey = '', model = '', client = null } = {})
     }
   }
 
-  async function coordinate(matchId, userId, now = Date.now()) {
-    const basic = basicCoordinate(db, matchId, userId, now);
+  /**
+   * epoch: 요청이 시작될 때의 DB 세대 번호. 도구가 DB 를 읽기 직전마다 같은지, 그리고 두 회원이 지금도 참여자·차단 없음·이용 중인지 확인하고,
+   * 걸리면 더 읽지 않고 끝낸다 (409 data_changed, 403 blocked·member_inactive·not_participant). 기본 모드로 돌아가지 않는다 (Claude 호출이 도구 오류를 삼켜도 다시 던진다).
+   * Claude 모드에서는 기다린 뒤 결과를 돌려주기 직전에도 같은 검사를 한 번 더 한다 (기본 모드만 쓸 때는 기다림이 없어 하지 않는다).
+   * 장소는 조율이 시작될 때 기본 모드가 본 값으로 번호마다 '처음 본 값'을 정하고, Claude 도구가 처음 보는 번호는 그때 보태 고정한다. 나중 검색에서 다르면 409 coordinate_changed.
+   * 조율이 끝나면(결과를 돌려주거나 시간 초과·오류로 끝나면) 도구는 DB 를 읽지 않고 409 coordination_closed 로 거절한다 (끝난 조율의 도구 실행기가 계속 돌아도 읽지 않게).
+   */
+  async function coordinate(matchId, userId, now = Date.now(), { epoch } = {}) {
+    if (epoch !== undefined) assertDbEpoch(db, epoch);
+    const basic = basicCoordinate(db, matchId, userId, now, epoch);
     if (!claude) return basic;
     const m = getMatchFor(db, matchId, userId);
     const me = hydrateUser(db.prepare('select * from users where id=?').get(userId));
     const partner = hydrateUser(db.prepare('select * from users where id=?').get(partnerOf(m, userId)));
-    const ctx = { userId, matchId, now };
+    const ctx = { userId, matchId, now, epoch };
+    let stale = null; // 도구가 세대 번호 불일치를 봤으면 여기 적어 둔다 (도구 실행기가 도구의 오류를 삼켜도 아래에서 다시 던진다)
+    const guarded = (fn) => async (input) => {
+      try { return await fn(input); } catch (err) {
+        if (STOP_CODES.has(err?.code)) stale = err;
+        throw err;
+      }
+    };
     const seenSlots = new Set();
-    const seenPlaces = new Map();
+    const seenPlaces = new Map(); // Claude 도구가 돌려준 장소 (제안은 여기 있는 것만 인정한다)
+    const seenVenues = new Map(); // 장소를 처음 본 그 순간의 장소 값 (id → 이름·구·종류·좌표). 조율이 시작될 때 기본 모드가 본 장소로 먼저 채운다.
+    for (const p of basic.places) seenVenues.set(p.id, venueSnapshot(db, p.id));
     let proposal = null;
     const tools = [
       betaTool({
         name: 'compare_schedules',
         description: '두 사람의 주간 가능 시간을 앞으로 7일로 펼쳐 겹치는 시간대 목록을 돌려준다. 형식: YYYY-MM-DD|lunch(12시)/afternoon(15시)/evening(19시)',
         inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-        run: async () => {
+        run: guarded(async () => {
           const r = runTool(db, 'compare_schedules', {}, ctx);
           r.slots.forEach((s) => seenSlots.add(s));
           return JSON.stringify(r);
-        },
+        }),
       }),
       betaTool({
         name: 'search_places',
         description: '두 사람 활동 구의 중간 지점에서 가까운 공개 장소를 찾는다. 점심·저녁은 식당, 오후는 카페가 어울린다.',
         inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['카페', '식당', '산책'] } }, additionalProperties: false },
-        run: async (input) => {
+        run: guarded(async (input) => {
           const r = runTool(db, 'search_places', { kind: input?.kind }, ctx);
-          r.places.forEach((p) => seenPlaces.set(p.id, p));
+          for (const p of r.places) {
+            const snap = venueSnapshot(db, p.id);
+            const first = seenVenues.get(p.id);
+            // 처음 본 값을 고정한다: 같은 번호가 다른 곳으로 나오면 덮어쓰지 않고 끝낸다.
+            if (first && (!snap || VENUE_SAME_KEYS.some((k) => first[k] !== snap[k]))) throw new HttpError(409, 'coordinate_changed', COORDINATE_CHANGED);
+            if (!first) seenVenues.set(p.id, snap);
+            if (!seenPlaces.has(p.id)) seenPlaces.set(p.id, p);
+          }
           return JSON.stringify(r);
-        },
+        }),
       }),
       betaTool({
         name: 'propose_meeting',
@@ -129,28 +161,38 @@ export function createAgent({ db, apiKey = '', model = '', client = null } = {})
       }),
     ];
     try {
-      await withTimeout(claudeToolLoop(claude, modelId, {
-        system: '너는 부산 20대 소개팅 서비스 "썸바다"의 AI 주선자 "바다"다. 매칭된 두 사람의 첫 만남 약속을 잡는다. '
-          + 'compare_schedules 로 겹치는 시간을 확인하고, search_places 로 사람이 많은 공개 장소를 찾은 뒤, propose_meeting 을 한 번 호출해 제안한다. '
-          + '겹치는 시간이 없으면 propose_meeting 을 호출하지 말고 그 사실을 짧게 알려라.',
-        user: `요청한 회원: ${me.nickname}(${me.district}), 상대: ${partner.nickname}(${partner.district}). 오늘 날짜: ${dayKey(now)}.`,
-        tools,
-      }), 30000);
-      const valid = proposal && seenSlots.has(proposal.slot_key) && seenPlaces.has(proposal.venue_id) && basic.slots.includes(proposal.slot_key);
-      if (!valid) {
-        if (proposal) warn('약속 조율(검증)', new Error('도구 결과에 없는 시간·장소'));
-        return basic;
+      let result;
+      try {
+        await withTimeout(claudeToolLoop(claude, modelId, {
+          system: '너는 부산 20대 소개팅 서비스 "썸바다"의 AI 주선자 "바다"다. 매칭된 두 사람의 첫 만남 약속을 잡는다. '
+            + 'compare_schedules 로 겹치는 시간을 확인하고, search_places 로 사람이 많은 공개 장소를 찾은 뒤, propose_meeting 을 한 번 호출해 제안한다. '
+            + '겹치는 시간이 없으면 propose_meeting 을 호출하지 말고 그 사실을 짧게 알려라.',
+          user: `요청한 회원: ${me.nickname}(${me.district}), 상대: ${partner.nickname}(${partner.district}). 오늘 날짜: ${dayKey(now)}.`,
+          tools,
+        }), 30000);
+        if (stale) throw stale;
+        const valid = proposal && seenSlots.has(proposal.slot_key) && seenPlaces.has(proposal.venue_id) && basic.slots.includes(proposal.slot_key);
+        if (!valid) {
+          if (proposal) warn('약속 조율(검증)', new Error('도구 결과에 없는 시간·장소'));
+          result = basic;
+        } else {
+          const places = [...seenPlaces.values()];
+          result = {
+            proposal: { slotKey: proposal.slot_key, venueId: proposal.venue_id },
+            message: clip(proposal.message, 300) || fb.coordinateMessage({ slots: basic.slots, places, chosen: { slotKey: proposal.slot_key, venueId: proposal.venue_id } }),
+            slots: basic.slots, places, mode: 'claude', venueCheck: seenVenues.get(proposal.venue_id) ?? null,
+          };
+        }
+      } catch (err) {
+        if (stale) throw stale; // 되돌리기·차단·정지·장소 변경이 끼어든 것은 기본 모드 결과로 덮지 않는다
+        warn('약속 조율', err);
+        result = basic;
       }
-      const places = [...seenPlaces.values()];
-      return {
-        proposal: { slotKey: proposal.slot_key, venueId: proposal.venue_id },
-        message: clip(proposal.message, 300) || fb.coordinateMessage({ slots: basic.slots, places, chosen: { slotKey: proposal.slot_key, venueId: proposal.venue_id } }),
-        slots: basic.slots, places, mode: 'claude',
-      };
-    } catch (err) {
-      warn('약속 조율', err);
-      return basic;
-    }
+      // 기다리는 사이 차단·정지·되돌리기가 생겼을 수 있다. 어떤 결과(기본 모드 결과 포함)든 돌려주기 직전에 같은 검사를 한 번 더 한다.
+      // 기다리는 사이 차단·정지·되돌리기가 생겼을 수 있다. 어떤 결과(기본 모드 결과 포함)든 돌려주기 직전에 같은 검사를 한 번 더 한다.
+      assertToolAccess(db, ctx);
+      return result;
+    } finally { ctx.closed = true; } // 끝난 조율의 도구는 더 읽지 않는다 (마지막 검사 뒤에 세운다)
   }
 
   /** 기본 모드는 문자열, Claude 모드는 Promise<string> (실패하면 기본 문장) */

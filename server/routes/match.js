@@ -1,7 +1,8 @@
 // 매칭·대화·약속·피드백·신고·차단 API
 import { Router } from 'express';
 import { ah, HttpError, int } from '../lib/http.js';
-import { requireUser } from '../auth/middleware.js';
+import { requireUser, recheckUserOf } from '../auth/middleware.js';
+import { dbEpoch, assertDbEpoch } from '../db.js';
 import { tick } from './app.js';
 import { listMatchIds, getMatchFor, partnerOf } from '../services/matching.js';
 import { sendMessage, listMessages, unreadCount, lastMessage } from '../services/chat.js';
@@ -63,10 +64,14 @@ export function matchRouter() {
   r.post('/matches/:id/coordinate', ah(async (req, res) => {
     const { db, agent, now, delayMs } = req.app.locals.ctx;
     const { m } = openMatch(db, req.params.id, req.user.id);
-    const result = await agent.coordinate(m.id, req.user.id, now());
+    const epoch = dbEpoch(db);
+    const result = await agent.coordinate(m.id, req.user.id, now(), { epoch }); // 도구가 DB 를 읽기 직전마다 이 번호를 확인한다
+    assertDbEpoch(db, epoch); // 기다리는 사이 백업 되돌리기가 확정됐으면 대화방·회원 번호를 믿을 수 없다
+    recheckUserOf(req); // 기다리는 사이 로그아웃·정지됐으면 약속을 제안하지 않는다 (아래 읽기·쓰기까지 기다림 없음)
     let appointment = getAppointmentForMatch(db, m.id);
     if (result.proposal) {
-      appointment = proposeAppointment(db, m.id, req.user.id, { ...result.proposal, reason: result.message }, now(), { delayMs });
+      // 조율이 끝난 뒤 저장하기 직전에 시간·장소가 그대로인지 다시 확인한다 (그 사이 가능 시간이나 장소가 바뀌었으면 409 coordinate_changed, 저장 안 함).
+      appointment = proposeAppointment(db, m.id, req.user.id, { ...result.proposal, reason: result.message }, now(), { delayMs, recheck: { venue: result.venueCheck ?? null } });
     }
     res.json({ proposal: result.proposal, message: result.message, appointment, slots: result.slots, mode: result.mode });
   }));
@@ -88,7 +93,9 @@ export function matchRouter() {
   r.post('/reports', (req, res) => {
     const { db, now } = req.app.locals.ctx;
     const b = req.body || {};
-    const id = report(db, { reporterId: req.user.id, targetId: int(b.targetId, { min: 1, field: 'targetId' }), matchId: b.matchId || null, reason: b.reason, detail: b.detail || '' }, now());
+    // 8차-b R3: 신고는 대화방에서만 한다 (회원 화면이 신고를 보내는 곳은 대화방 화면 하나). 대화방 없이 아무 회원이나 신고하는 길은 없다.
+    if (b.matchId === undefined || b.matchId === null || b.matchId === '') throw new HttpError(400, 'match_required', '신고는 대화방에서만 할 수 있어요.');
+    const id = report(db, { reporterId: req.user.id, targetId: int(b.targetId, { min: 1, field: 'targetId' }), matchId: b.matchId, reason: b.reason, detail: b.detail || '' }, now());
     res.status(201).json({ id });
   });
   r.post('/blocks', (req, res) => {

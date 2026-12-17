@@ -1,6 +1,7 @@
 // 대시보드 — 요약 숫자, 일별 가입·매칭, 결정 비율, 피드백 분포, 최근 감사 로그
 import { api } from '../../common/api.js';
 import { $, esc, fmtDate } from '../../common/dom.js';
+import { isAccountChanged } from '../../../../shared/edit-guard.js';
 import { lineChart, barChart, seriesColor } from '../../app/charts.js';
 
 export async function render(ctx) {
@@ -30,6 +31,7 @@ export async function render(ctx) {
     charts.push(barChart($('[data-dec]', main), ['수락', '패스', '관심'], [s.decisions.accept, s.decisions.pass, s.decisions.interest], { color: seriesColor(0) }));
     charts.push(barChart($('[data-fb]', main), ['★1', '★2', '★3', '★4', '★5'], ['1', '2', '3', '4', '5'].map((n) => s.feedback[n]), { color: seriesColor(1), label: '피드백 수' }));
   } catch (err) {
+    if (isAccountChanged(err)) return; // 계정이 바뀌어 잠긴 화면 위에 오류 줄을 더하지 않는다
     main.insertAdjacentHTML('beforeend', `<p class="error-text">${esc(err.message)}</p>`);
   }
   ctx.setCleanup(() => charts.forEach((c) => c.destroy()));

@@ -34,6 +34,11 @@ export function destroySession(db, kind, token) {
   db.prepare(`delete from ${kind === 'admin' ? 'admin_sessions' : 'user_sessions'} where token_hash=?`).run(sha(token));
 }
 
+/** 그 관리자의 세션 중 keepToken 하나만 남기고 모두 지웁니다 (비밀번호를 바꿀 때 다른 곳에 열려 있던 로그인을 끊습니다). */
+export function destroyOtherAdminSessions(db, adminId, keepToken) {
+  db.prepare('delete from admin_sessions where admin_id=? and token_hash != ?').run(adminId, sha(keepToken ?? ''));
+}
+
 // HTTPS 로 배포할 때 COOKIE_SECURE=1 을 주면 쿠키가 HTTPS 에서만 오가요.
 const secure = () => process.env.COOKIE_SECURE === '1';
 

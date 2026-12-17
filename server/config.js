@@ -40,6 +40,8 @@ export function loadConfig(env = process.env) {
   const dataDir = resolve(ROOT, env.DATA_DIR || './data');
   return {
     port: Number(env.PORT || 3000),
+    // 듣는 주소. 정하지 않으면 지금처럼 모든 주소에서 듣는다 (Docker·프록시 뒤에서는 그대로 둔다).
+    host: env.HOST || undefined,
     dataDir,
     dbPath: join(dataDir, 'sumbada.db'),
     uploadsDir: resolve(ROOT, env.UPLOADS_DIR || './uploads'),

@@ -1,6 +1,7 @@
 // 관리자 로그인
 import { api } from '../common/api.js';
 import { $, esc } from '../common/dom.js';
+import { createFormLock } from '../../../shared/edit-guard.js';
 
 const root = document.getElementById('root');
 root.innerHTML = `<div class="admin-login"><div class="auth-card">
@@ -16,14 +17,20 @@ root.innerHTML = `<div class="admin-login"><div class="auth-card">
   <p class="auth-foot"><a href="/">← 홈페이지로</a></p>
 </div></div>`;
 
-$('[data-form]', root).addEventListener('submit', async (ev) => {
+const loginForm = $('[data-form]', root);
+const lock = createFormLock(loginForm); // 요청을 보내는 동안 두 입력칸과 단추를 모두 잠근다
+loginForm.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const f = ev.target;
+  if (lock.busy) return;
   $('[data-err]', root).textContent = '';
+  const body = { username: f.username.value.trim(), password: f.password.value }; // 잠그기 전에 읽는다
+  lock.setBusy(true);
   try {
-    await api('/api/admin/auth/login', { method: 'POST', body: { username: f.username.value.trim(), password: f.password.value } });
-    location.href = '/admin';
+    await api('/api/admin/auth/login', { method: 'POST', body });
+    location.href = '/admin'; // 성공하면 화면이 넘어가므로 칸은 풀지 않는다
   } catch (err) {
     $('[data-err]', root).innerHTML = esc(err.message);
+    lock.setBusy(false);
   }
 });

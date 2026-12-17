@@ -54,7 +54,7 @@ export function slotLabel(slotKey) {
 export function coordinateMessage({ slots = [], places = [], chosen = null }) {
   if (!chosen) {
     if (!slots.length) return '두 분의 가능한 시간이 아직 겹치지 않아요. 가능한 시간을 조금 더 넓혀 주시면 다시 찾아볼게요!';
-    return '겹치는 시간은 찾았는데, 근처에 추천할 공개 장소가 없어요. 관리자에게 장소 추가를 요청해 둘게요.';
+    return '겹치는 시간은 찾았는데, 근처에 추천할 공개 장소가 아직 없어요. 운영자가 장소를 추가하면 다시 찾아볼게요.';
   }
   const place = places.find((p) => p.id === chosen.venueId) || places[0];
   const more = slots.length > 1 ? ` 이 밖에도 ${slots.length - 1}개의 시간이 더 겹쳐요.` : '';

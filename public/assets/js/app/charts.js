@@ -71,10 +71,10 @@ export function weightBarChart(canvas, w, labels) {
       },
       plugins: {
         legend: { display: false },
-        tooltip: { ...tooltip, callbacks: { label: (c) => { const v = vals[c.dataIndex]; const d = v - 1; return ` 중요도 ${v.toFixed(2)} (처음보다 ${d >= 0 ? '+' : ''}${d.toFixed(2)})`; } } },
+        tooltip: { ...tooltip, callbacks: { label: (c) => { const v = vals[c.dataIndex]; const d = v - 1; return ` 중요도 ${v.toFixed(2)} (기준보다 ${d >= 0 ? '+' : ''}${d.toFixed(2)})`; } } },
       },
     },
-    plugins: [refLine(1, '처음 1.0')],
+    plugins: [refLine(1, '기준 1.0')],
   });
 }
 
@@ -97,7 +97,7 @@ export function historyLineChart(canvas, history, labels) {
             label: labels[k], data: history.map((p) => Number(p.w[k] ?? 1)), borderColor: SERIES[i], backgroundColor: SERIES[i],
             borderWidth: 2, pointRadius: history.length > 30 ? 0 : 3, pointHoverRadius: 5, tension: 0.25,
           })),
-          { label: '처음 기준 1.0', data: history.map(() => 1), borderColor: REF, borderWidth: 1.5, borderDash: [4, 4], pointRadius: 0, pointHoverRadius: 0 },
+          { label: '기준 1.0', data: history.map(() => 1), borderColor: REF, borderWidth: 1.5, borderDash: [4, 4], pointRadius: 0, pointHoverRadius: 0 },
         ],
       },
       options: {

@@ -11,6 +11,11 @@ export class HttpError extends Error {
 /** async 라우트 핸들러의 오류를 express 오류 처리기로 넘깁니다. */
 export const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
+/** 받은 글을 글자(코드 포인트) 단위로 max 자까지 자른다 (이모지 가운데를 자르지 않는다). 앞뒤 빈칸은 str() 처럼 떼고, 잘린 끝의 빈칸도 뗀다. 너무 길다고 거절하지 않는 곳에서 쓴다. */
+export function cutChars(v, max) {
+  return [...String(v ?? '').trim()].slice(0, max).join('').trim();
+}
+
 export function str(v, { min = 0, max = 2000, field = 'value', optional = false } = {}) {
   if ((v === undefined || v === null || v === '') && optional) return '';
   if (typeof v !== 'string' && typeof v !== 'number') throw new HttpError(400, `invalid_${field}`, `${field} 값이 올바르지 않습니다.`);

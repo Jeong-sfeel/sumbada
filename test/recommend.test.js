@@ -177,3 +177,25 @@ test('currentDayKey follows demo offset', async () => {
   const u = makeUser(db, { demo_day_offset: 3 });
   assert.equal(currentDayKey(db, u, FIXED_NOW), '2026-11-23');
 });
+
+test('a pick saved for today disappears once either side blocks, but the saved row stays', async () => {
+  for (const blockedBy of ['me', 'them']) {
+    const db = await seeded();
+    const u = makeUser(db);
+    const first = getTodayPick(db, u, FIXED_NOW).pick;
+    assert.ok(first);
+    if (blockedBy === 'me') block(db, u, first.candidateId, FIXED_NOW); else block(db, first.candidateId, u, FIXED_NOW);
+    const again = getTodayPick(db, u, FIXED_NOW);
+    assert.equal(again.pick, null, blockedBy);
+    assert.equal(again.reasonCode, 'no_candidates');
+    assert.equal(again.day, '2026-11-20');
+    // 새로 뽑지 않고, 저장된 줄도 지우지 않는다
+    const rows = db.prepare('select candidate_id, action from daily_picks where user_id=?').all(u);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].candidate_id, first.candidateId);
+    // 결정도 적용되지 않는다
+    assert.throws(() => decide(db, u, first.candidateId, 'accept', null, FIXED_NOW, OPTS), (e) => e.status === 409 && e.code === 'not_today_pick');
+    assert.equal(db.prepare('select count(*) c from decisions where from_id=?').get(u).c, 0);
+    assert.equal(db.prepare('select action from daily_picks where user_id=?').get(u).action, null);
+  }
+});

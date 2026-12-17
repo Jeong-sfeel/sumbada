@@ -77,3 +77,18 @@ test('anchorId turns any URL hash into a safe element id without throwing', () =
   assert.equal(anchorId(''), null);
   assert.equal(anchorId('#'), null);
 });
+
+test('[12-U3] preview bar: the draft says it is the draft, a version says it is that version; neither says "saved", "content" or whether it is published', () => {
+  const draft = renderSite(DEFAULT_SITE_DOC, { preview: 'draft' }).header;
+  assert.match(draft, /<div class="preview-bar" role="status">미리보기 — 초안입니다<\/div>/);
+  const ver = renderSite(DEFAULT_SITE_DOC, { preview: 'v12' }).header;
+  assert.match(ver, /<div class="preview-bar" role="status">미리보기 — v12 버전입니다<\/div>/);
+  assert.doesNotMatch(draft + ver, /게시되지 않은|아직 게시|저장된|내용/);
+  assert.doesNotMatch(renderSite(DEFAULT_SITE_DOC, {}).header, /preview-bar/);
+});
+
+test('[12-U3] preview bar: a version number from the address is escaped', () => {
+  const html = renderSite(DEFAULT_SITE_DOC, { preview: '<b>v1' }).header;
+  assert.ok(!html.includes('<b>v1'));
+  assert.ok(html.includes('&lt;b&gt;v1 버전입니다'));
+});

@@ -2,15 +2,18 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { randomBytes } from 'node:crypto';
-import { readdirSync, statSync, unlinkSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import { join, basename } from 'node:path';
-import { HttpError, int, str, oneOf, ah } from '../../lib/http.js';
-import { requireAdmin } from '../../auth/middleware.js';
+import { HttpError, int, str, oneOf, ah, cutChars } from '../../lib/http.js';
+import { requireAdmin, recheckAdmin, recheckAdminOf } from '../../auth/middleware.js';
+import { discardFile } from '../../lib/upload.js';
 import { can, ROLES } from '../../auth/roles.js';
 import { hashPassword } from '../../auth/password.js';
-import { getAllSettings, setSetting, DEFAULT_SETTINGS } from '../../services/settings.js';
+import { getAllSettings, setSetting, validateSettingsPatch, assertSettingsSeen } from '../../services/settings.js';
 import { queryAudit } from '../../services/audit.js';
-import { buildBackup, restoreBackup, dbSnapshotPath } from '../../services/backup.js';
+import { effectiveVerifyMode, deletePendingVerifications, clearPendingPlainCodes } from '../../services/verification.js';
+import { tx } from '../../db.js';
+import { buildBackup, restoreBackup, dbSnapshotPath, backupFileKind, compareBackupNames } from '../../services/backup.js';
 import { getStats } from '../../services/stats.js';
 import { adminView } from './auth.js';
 import { audit } from './index.js';
@@ -26,13 +29,23 @@ export function systemRouter() {
   r.get('/settings', requireAdmin('settings.manage'), (req, res) => res.json({ settings: getAllSettings(req.app.locals.ctx.db) }));
   r.put('/settings', requireAdmin('settings.manage'), (req, res) => {
     const { db } = req.app.locals.ctx;
-    const patch = req.body || {};
-    const merged = { ...getAllSettings(db), ...patch };
-    if (merged.birth_year_min > merged.birth_year_max) throw new HttpError(400, 'invalid_setting', '출생연도 범위가 올바르지 않아요.');
-    for (const [k, v] of Object.entries(patch)) {
-      if (!(k in DEFAULT_SETTINGS)) throw new HttpError(400, 'invalid_setting', `알 수 없는 설정: ${k}`);
-      setSetting(db, k, v);
-    }
+    // base: 화면이 읽어 온 값 가운데 이번에 보내는 키들의 값. 설정 키가 아니므로 검사·저장 전에 뗀다.
+    const { base, ...patch } = req.body || {};
+    // 읽기·검사·비교·저장은 한 트랜잭션이다. 저장하기 전에 모든 키를 검사한다: 하나라도 틀리면 아무것도 저장하지 않고 400 (일부만 저장되는 일이 없다).
+    // 그다음 화면이 읽어 온 값(base)이 서버의 지금 값과 같은지 본다 (없으면 400 base_required, 다르면 409 settings_changed).
+    // 저장과 '이전 방식으로 받은 코드·토큰 삭제'도 같은 트랜잭션이다. 실제로 적용되는 인증 방식('데모'는 데모 모드를 끄면 '관리자 확인'이 된다)이 바뀔 때만 지운다.
+    let modeChanged = false;
+    tx(db, () => {
+      const current = getAllSettings(db);
+      validateSettingsPatch(patch, current);
+      assertSettingsSeen(current, patch, base);
+      const modeBefore = effectiveVerifyMode(db);
+      for (const [k, v] of Object.entries(patch)) setSetting(db, k, v);
+      modeChanged = effectiveVerifyMode(db) !== modeBefore;
+      if (modeChanged) deletePendingVerifications(db);
+    });
+    // 메모리의 평문 코드는 확정된 뒤에 비운다 (취소됐는데 비우지 않도록).
+    if (modeChanged) clearPendingPlainCodes();
     audit(req, 'settings.update', 'settings', null, patch);
     res.json({ settings: getAllSettings(db) });
   });
@@ -50,33 +63,53 @@ export function systemRouter() {
     const displayName = str(req.body?.displayName, { min: 1, max: 20, field: 'displayName' });
     const role = oneOf(req.body?.role, ROLES, 'role');
     const pw = tempPassword();
+    const hash = await hashPassword(pw);
+    recheckAdminOf(req); // 해시를 기다린 뒤, 쓰기 바로 앞: 역할이 낮아졌거나 세션이 끊겼으면 만들지 않는다
     const id = db.prepare('insert into admins(username, display_name, password_hash, role, must_change_pw, created_at) values (?,?,?,?,1,?)')
-      .run(username, displayName, await hashPassword(pw), role, now()).lastInsertRowid;
+      .run(username, displayName, hash, role, now()).lastInsertRowid;
     audit(req, 'admin.create', 'admin', Number(id), { username, role });
     res.status(201).json({ admin: adminView(db.prepare('select * from admins where id=?').get(id)), tempPassword: pw });
   }));
   r.put('/admins/:id', requireAdmin('admins.manage'), (req, res) => {
     const { db } = req.app.locals.ctx;
     const id = int(req.params.id, { min: 1, field: 'id' });
-    const target = db.prepare('select * from admins where id=?').get(id);
-    if (!target) throw new HttpError(404, 'admin_not_found', '관리자를 찾을 수 없어요.');
-    const role = oneOf(req.body?.role ?? target.role, ROLES, 'role');
-    const displayName = str(req.body?.displayName ?? target.display_name, { min: 1, max: 20, field: 'displayName' });
-    if (target.role === 'owner' && role !== 'owner' && db.prepare("select count(*) c from admins where role='owner'").get().c <= 1) {
-      throw new HttpError(409, 'last_owner', '최고관리자는 최소 한 명 있어야 해요.');
+    // 보낸 칸만 고친다 (role 만 오면 이름은 건드리지 않는다). 값 검사는 읽기 전에, 읽기·확인·쓰기는 한 트랜잭션이다.
+    const sets = {};
+    // 역할을 바꿀 때는 화면이 읽어 온 역할(baseRole)을 함께 받는다: 없으면 400 base_required, 지금 역할과 다르면 409 admin_changed.
+    let baseRole;
+    if (req.body?.role !== undefined) {
+      sets.role = oneOf(req.body.role, ROLES, 'role');
+      baseRole = req.body?.baseRole;
+      if (typeof baseRole !== 'string') throw new HttpError(400, 'base_required', '화면을 새로 고친 뒤 다시 저장해 주세요.');
     }
-    db.prepare('update admins set role=?, display_name=? where id=?').run(role, displayName, id);
-    audit(req, 'admin.update', 'admin', id, { role });
-    res.json({ admin: adminView(db.prepare('select * from admins where id=?').get(id)) });
+    if (req.body?.displayName !== undefined) sets.display_name = str(req.body.displayName, { min: 1, max: 20, field: 'displayName' });
+    const admin = tx(db, () => {
+      const target = db.prepare('select * from admins where id=?').get(id);
+      if (!target) throw new HttpError(404, 'admin_not_found', '관리자를 찾을 수 없어요.');
+      if (sets.role !== undefined && target.role !== baseRole) throw new HttpError(409, 'admin_changed', '그 사이 다른 곳에서 이 관리자의 역할이 바뀌었어요. 다시 확인해 주세요.');
+      if (sets.role !== undefined && target.role === 'owner' && sets.role !== 'owner' && db.prepare("select count(*) c from admins where role='owner'").get().c <= 1) {
+        throw new HttpError(409, 'last_owner', '최고관리자는 최소 한 명 있어야 해요.');
+      }
+      const keys = Object.keys(sets);
+      if (keys.length) db.prepare(`update admins set ${keys.map((k) => `${k}=?`).join(', ')} where id=?`).run(...keys.map((k) => sets[k]), id);
+      return db.prepare('select * from admins where id=?').get(id);
+    });
+    audit(req, 'admin.update', 'admin', id, { role: admin.role });
+    res.json({ admin: adminView(admin) });
   });
   r.post('/admins/:id/reset-password', requireAdmin('admins.manage'), ah(async (req, res) => {
     const { db } = req.app.locals.ctx;
     const id = int(req.params.id, { min: 1, field: 'id' });
     const pw = tempPassword();
-    if (!db.prepare('update admins set password_hash=?, must_change_pw=1, failed_count=0, locked_until=null where id=?').run(await hashPassword(pw), id).changes) {
-      throw new HttpError(404, 'admin_not_found', '관리자를 찾을 수 없어요.');
-    }
-    db.prepare('delete from admin_sessions where admin_id=?').run(id);
+    const hash = await hashPassword(pw); // 해시는 트랜잭션 앞에서 미리 만든다 (트랜잭션 안에는 await 를 두지 않는다)
+    recheckAdminOf(req); // 해시를 기다린 뒤, 쓰기 바로 앞에서 로그인·권한 전체를 다시 검사한다 (이 뒤 tx 까지 기다림 없음)
+    // 비밀번호를 바꾸는 문장과 그 계정의 세션을 모두 끊는 문장은 한 번에 확정한다.
+    tx(db, () => {
+      if (!db.prepare('update admins set password_hash=?, must_change_pw=1, failed_count=0, locked_until=null where id=?').run(hash, id).changes) {
+        throw new HttpError(404, 'admin_not_found', '관리자를 찾을 수 없어요.');
+      }
+      db.prepare('delete from admin_sessions where admin_id=?').run(id);
+    });
     audit(req, 'admin.reset_password', 'admin', id);
     res.json({ tempPassword: pw });
   }));
@@ -90,7 +123,7 @@ export function systemRouter() {
   // ----- 감사 로그 -----
   r.get('/audit', requireAdmin('audit.view'), (req, res) => {
     const q = req.query;
-    res.json(queryAudit(req.app.locals.ctx.db, { q: String(q.q || '').slice(0, 50), actorId: q.actor || null, action: q.action || '', page: q.page }));
+    res.json(queryAudit(req.app.locals.ctx.db, { q: cutChars(q.q || '', 50), actorId: q.actor || null, action: q.action || '', page: q.page }));
   });
 
   // ----- 백업 -----
@@ -99,33 +132,34 @@ export function systemRouter() {
     const includeMembers = req.query.members === '1';
     if (includeMembers && !can(req.admin.role, 'backup.full')) throw new HttpError(403, 'forbidden', '회원 정보가 포함된 백업은 최고관리자만 받을 수 있어요.');
     const data = buildBackup(db, { includeMembers, uploadsDir }, now());
-    audit(req, 'backup.download', 'backup', null, { includeMembers });
+    // missingImages(파일이 없거나 이름이 맞지 않아 담지 못한 이미지, 되돌리기가 거절할 이름·사진 경로)가 있으면 그 개수를 기록에 남긴다 (이름은 내려받은 파일의 missingImages 와 서버 로그에 있다).
+    audit(req, 'backup.download', 'backup', null, { includeMembers, ...(data.missingImages?.length ? { missingImages: data.missingImages.length } : {}), ...(data.filesSkipped ? { filesSkipped: true } : {}) });
     res.set('Content-Disposition', `attachment; filename="sumbada-backup-${stamp(now())}.json"`).type('application/json').send(JSON.stringify(data));
   });
   r.get('/backup/db', requireAdmin('backup.full'), (req, res) => {
     const { db, backupsDir, now } = req.app.locals.ctx;
     const file = dbSnapshotPath(db, backupsDir, now());
     audit(req, 'backup.download_db', 'backup');
-    res.download(file, `sumbada-db-${stamp(now())}.db`, () => { try { unlinkSync(file); } catch { /* 이미 지움 */ } });
+    res.download(file, `sumbada-db-${stamp(now())}.db`, () => { discardFile(file, '백업 내려받기 임시 파일'); });
   });
   r.get('/backup/files', requireAdmin('backup.download'), (req, res) => {
     const { backupsDir } = req.app.locals.ctx;
-    const items = readdirSync(backupsDir).filter((f) => f.endsWith('.json')).sort().reverse()
-      .map((f) => ({ name: f, size: statSync(join(backupsDir, f)).size, kind: f.startsWith('pre-restore-') ? '복원 직전' : '자동' }));
+    const items = readdirSync(backupsDir).filter((f) => backupFileKind(f)).sort(compareBackupNames).reverse()
+      .map((f) => ({ name: f, size: statSync(join(backupsDir, f)).size, kind: backupFileKind(f) }));
     res.json({ items });
   });
   r.get('/backup/files/:name', requireAdmin('backup.full'), (req, res) => {
     const name = basename(String(req.params.name));
-    if (!/^(auto|pre-restore)-[0-9-]+\.json$/.test(name)) throw new HttpError(400, 'invalid_name', '백업 파일 이름이 올바르지 않아요.');
+    if (!backupFileKind(name)) throw new HttpError(400, 'invalid_name', '백업 파일 이름이 올바르지 않아요.');
     res.download(join(req.app.locals.ctx.backupsDir, name), name);
   });
-  r.post('/backup/restore', requireAdmin('backup.restore'), restoreUpload.single('file'), (req, res) => {
+  r.post('/backup/restore', requireAdmin('backup.restore'), restoreUpload.single('file'), recheckAdmin, (req, res) => { // recheckAdmin: 파일을 받은 뒤, 되돌리기 바로 앞에서 로그인·권한 전체를 다시 검사 (되돌리기는 이 뒤 확정까지 기다림이 없다)
     const { db, uploadsDir, backupsDir, now } = req.app.locals.ctx;
     if (!req.file) throw new HttpError(400, 'invalid_backup', '백업 파일을 골라 주세요.');
     let data;
     try { data = JSON.parse(req.file.buffer.toString('utf8')); } catch { throw new HttpError(400, 'invalid_backup', 'JSON 백업 파일이 아니에요.'); }
     const result = restoreBackup(db, data, { uploadsDir, backupsDir }, now());
-    audit(req, 'backup.restore', 'backup', null, { tables: result.restoredTables, preRestore: basename(result.preRestoreFile) });
+    audit(req, 'backup.restore', 'backup', null, { tables: result.restoredTables, preRestore: basename(result.preRestoreFile), ...(result.preRestoreFilesSkipped ? { preRestoreFilesSkipped: true } : {}) });
     res.json({ ok: true, restoredTables: result.restoredTables, preRestoreFile: basename(result.preRestoreFile) });
   });
 

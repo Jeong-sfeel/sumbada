@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startApp, signupViaHttp } from './helpers.js';
+import { startApp, signupViaHttp, saveAvailabilityHttp } from './helpers.js';
 
 test('signup → interview → today → accept → match via HTTP', async () => {
   const { client, db, close } = await startApp();
@@ -21,7 +21,7 @@ test('signup → interview → today → accept → match via HTTP', async () =>
     assert.equal(today.body.pick.candidate.realName, undefined);
     assert.ok(today.body.pick.reason.sentence);
     assert.equal(today.body.demo.enabled, true);
-    const d = await c.json('POST', '/api/app/today/decide', { decision: 'accept' });
+    const d = await c.json('POST', '/api/app/today/decide', { decision: 'accept', candidateId: today.body.pick.candidate.id });
     assert.equal(d.status, 200);
     const pulse = await c.json('GET', '/api/app/pulse?since=0');
     assert.equal(pulse.body.matches.length, 1);
@@ -123,7 +123,7 @@ test('chat, coordinate, confirm, met, feedback over HTTP', async () => {
     const c = client();
     await signupViaHttp(c, { phone: '01066667777', nickname: '약속테스터' });
     const pick = (await c.json('GET', '/api/app/today')).body.pick;
-    await c.json('POST', '/api/app/today/decide', { decision: 'accept' });
+    await c.json('POST', '/api/app/today/decide', { decision: 'accept', candidateId: pick.candidate.id });
     const matchId = (await c.json('GET', '/api/app/matches')).body.items[0].id;
     const sent = await c.json('POST', `/api/app/matches/${matchId}/messages`, { body: '제 번호 010-1234-5678 이에요' });
     assert.equal(sent.body.filtered.flagged, true);
@@ -132,7 +132,7 @@ test('chat, coordinate, confirm, met, feedback over HTTP', async () => {
     assert.ok(detail.body.messages.length >= 2); // 내 메시지 + 데모 답장
     // 가능 시간을 상대와 겹치게
     const partnerPattern = JSON.parse(db.prepare('select availability from users where id=?').get(pick.candidate.id).availability);
-    assert.equal((await c.json('PUT', '/api/app/me/availability', { pattern: partnerPattern })).status, 200);
+    assert.equal((await saveAvailabilityHttp(c, partnerPattern)).status, 200);
     const co = await c.json('POST', `/api/app/matches/${matchId}/coordinate`);
     assert.equal(co.status, 200);
     assert.ok(co.body.proposal, JSON.stringify(co.body));
@@ -165,7 +165,7 @@ test('candidates search, interest limit and block over HTTP', async () => {
     assert.equal(it.body.interestLeft, 2);
     assert.equal((await c.json('POST', '/api/app/blocks', { targetId: id })).status, 200);
     assert.ok(!(await c.json('GET', '/api/app/candidates')).body.items.some((x) => x.candidate.id === id));
-    assert.equal((await c.json('POST', '/api/app/reports', { targetId: id, reason: 'fake', detail: '테스트' })).status, 201);
+    assert.equal((await c.json('POST', '/api/app/reports', { targetId: id, reason: 'fake', detail: '테스트' })).status, 400, '대화방 없이는 신고할 수 없어요 (8차-b R3)');
   } finally { await close(); }
 });
 
@@ -201,4 +201,114 @@ test('published theme color wins over tokens.css defaults', async () => {
     assert.ok(themeAt > 0);
     assert.ok(/html:root\{--accent:#2F6FDB/.test(html) || themeAt > tokensAt, 'theme style must override tokens.css');
   } finally { await close(); }
+});
+
+test('a pick already saved for today is hidden and cannot be decided once either side blocks', async () => {
+  for (const blockedBy of ['me', 'them']) {
+    const { client, close, db } = await startApp();
+    try {
+      db.prepare("insert into app_settings(key, value) values ('demo_accept_rate', '1')").run();
+      const c = client();
+      await signupViaHttp(c);
+      const first = (await c.json('GET', '/api/app/today')).body.pick;
+      assert.ok(first, 'no pick');
+      const me = db.prepare('select id from users where is_demo=0').get().id;
+      const [from, to] = blockedBy === 'me' ? [me, first.candidate.id] : [first.candidate.id, me];
+      db.prepare('insert into blocks(user_id, target_id, created_at) values (?,?,?)').run(from, to, Date.now());
+      const again = await c.json('GET', '/api/app/today');
+      assert.equal(again.body.pick, null, blockedBy);
+      assert.equal(again.body.reasonCode, 'no_candidates');
+      const d = await c.json('POST', '/api/app/today/decide', { decision: 'accept', candidateId: first.candidate.id });
+      assert.equal(d.status, 409, blockedBy);
+      assert.equal(d.body.error, 'no_pick');
+      const row = db.prepare('select candidate_id, action from daily_picks where user_id=?').all(me);
+      assert.equal(row.length, 1); // 저장된 줄은 지우지 않고, 새로 뽑지도 않는다
+      assert.equal(row[0].candidate_id, first.candidate.id);
+      assert.equal(row[0].action, null);
+      assert.equal(db.prepare('select count(*) c from decisions where from_id=?').get(me).c, 0);
+    } finally { await close(); }
+  }
+});
+
+test('a decision without a numeric candidateId is refused (400) and records nothing', async () => {
+  const { client, close, db } = await startApp();
+  try {
+    const c = client();
+    await signupViaHttp(c);
+    const me = db.prepare('select id from users where is_demo=0').get().id;
+    assert.ok((await c.json('GET', '/api/app/today')).body.pick);
+    for (const bad of [undefined, null, 0, -3, 1.5, '5', true, 'abc']) {
+      const r = await c.json('POST', '/api/app/today/decide', { decision: 'accept', candidateId: bad });
+      assert.equal(r.status, 400, `candidateId ${JSON.stringify(bad)} -> ${r.status} ${JSON.stringify(r.body)}`);
+    }
+    assert.equal(db.prepare('select count(*) c from decisions where from_id=?').get(me).c, 0);
+  } finally { await close(); }
+});
+
+test('a decision names the candidate the member saw: a stale id after the day moves on is refused and nothing is recorded', async () => {
+  const { client, close, db } = await startApp();
+  try {
+    const c = client();
+    await signupViaHttp(c);
+    const me = db.prepare('select id from users where is_demo=0').get().id;
+    const first = (await c.json('GET', '/api/app/today')).body.pick;
+    assert.equal((await c.json('POST', '/api/app/today/decide', { decision: 'pass', reason: 'distance', candidateId: first.candidate.id })).status, 200);
+    assert.equal((await c.json('POST', '/api/app/demo/advance-day')).status, 200);
+    const second = (await c.json('GET', '/api/app/today')).body.pick;
+    assert.ok(second && second.candidate.id !== first.candidate.id, 'the next day must offer someone else');
+    // 화면에는 어제 상대가 떠 있는데 서버의 오늘 추천은 새 상대인 경우
+    const stale = await c.json('POST', '/api/app/today/decide', { decision: 'accept', candidateId: first.candidate.id });
+    assert.equal(stale.status, 409, JSON.stringify(stale.body));
+    assert.equal(stale.body.error, 'not_today_pick');
+    assert.equal(db.prepare("select count(*) c from decisions where from_id=? and kind='accept'").get(me).c, 0);
+    assert.equal(db.prepare('select action from daily_picks where user_id=? and candidate_id=?').get(me, second.candidate.id).action, null);
+    // 새 상대의 id 로는 결정할 수 있다
+    assert.equal((await c.json('POST', '/api/app/today/decide', { decision: 'accept', candidateId: second.candidate.id })).status, 200);
+  } finally { await close(); }
+});
+
+// ----- 관문 ① 3차: 이미 매칭된 뒤 오늘의 추천을 다시 열면 대화 번호가 함께 온다 -----
+test("today's pick carries matchId once the member accepted and the match exists; null before, after a pass, and while the other side has not answered", async () => {
+  // 데모 상대가 바로 수락하는 경우
+  const first = await startApp();
+  try {
+    first.db.prepare("insert into app_settings(key, value) values ('demo_accept_rate', '1')").run();
+    const c = first.client();
+    await signupViaHttp(c);
+    const t0 = (await c.json('GET', '/api/app/today')).body.pick;
+    assert.equal(t0.matchId, null);
+    assert.equal((await c.json('POST', '/api/app/today/decide', { decision: 'accept', candidateId: t0.candidate.id })).status, 200);
+    const list = await c.json('GET', '/api/app/matches');
+    assert.equal(list.body.items.length, 1);
+    const t1 = (await c.json('GET', '/api/app/today')).body.pick;
+    assert.equal(t1.action, 'accept');
+    assert.equal(t1.matchId, list.body.items[0].id);
+  } finally { await first.close(); }
+
+  // 상대가 아직 답하지 않은 경우 (데모 상대의 응답이 한참 뒤로 잡힘)
+  const second = await startApp({ delayMs: 3600000 });
+  try {
+    const c = second.client();
+    await signupViaHttp(c);
+    const t0 = (await c.json('GET', '/api/app/today')).body.pick;
+    await c.json('POST', '/api/app/today/decide', { decision: 'accept', candidateId: t0.candidate.id });
+    const t1 = (await c.json('GET', '/api/app/today')).body.pick;
+    assert.equal(t1.action, 'accept');
+    assert.equal(t1.matchId, null);
+    assert.equal((await c.json('GET', '/api/app/matches')).body.items.length, 0);
+  } finally { await second.close(); }
+
+  // 패스한 경우: 이미 다른 경로로 매칭돼 있어도 '내가 수락한' 추천이 아니므로 null
+  const third = await startApp();
+  try {
+    const c = third.client();
+    await signupViaHttp(c);
+    const me = third.db.prepare('select id from users where is_demo=0').get().id;
+    const t0 = (await c.json('GET', '/api/app/today')).body.pick;
+    assert.equal((await c.json('POST', '/api/app/today/decide', { decision: 'pass', reason: 'distance', candidateId: t0.candidate.id })).status, 200);
+    third.db.prepare('insert into matches(user_a, user_b, created_at) values (?,?,?)').run(Math.min(me, t0.candidate.id), Math.max(me, t0.candidate.id), Date.now());
+    const t1 = (await c.json('GET', '/api/app/today')).body.pick;
+    assert.equal(t1.action, 'pass');
+    assert.equal(t1.matchId, null);
+  } finally { await third.close(); }
 });

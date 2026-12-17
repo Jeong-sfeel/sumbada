@@ -193,7 +193,7 @@ function contact(s, ctx) {
       <div>
         ${sectionHead(d)}
         ${(d.points || []).length ? `<ul class="contact-points">${d.points.map((p) => `<li>${e(p.text)}</li>`).join('')}</ul>` : ''}
-        <div class="bada-card"><img src="${url(ctx.logo || LOGO_FALLBACK)}" alt=""><div><b>바다가 먼저 읽어요</b><span>보내 주신 문의는 운영자가 확인한 뒤 연락드려요.</span></div></div>
+        <div class="bada-card"><img src="${url(ctx.logo || LOGO_FALLBACK)}" alt=""><div><b>운영자가 직접 확인해요</b><span>보내 주신 문의는 운영자가 확인한 뒤 연락드려요.</span></div></div>
       </div>
       <form class="form" data-contact-form novalidate>
         <div class="form-row"><label for="${id}-name">이름<span class="req">*</span></label><input id="${id}-name" name="name" type="text" maxlength="30" required autocomplete="name"></div>
@@ -235,7 +235,7 @@ export function renderHeader(doc, ctx = {}) {
     : `${h.ctaPrimary?.label ? `<a class="nav-cta-mobile" ${linkAttrs(h.ctaPrimary.href)}>${e(h.ctaPrimary.label)}</a>` : ''}${h.ctaSecondary?.label ? `<a class="nav-cta-mobile ghost" ${linkAttrs(h.ctaSecondary.href)}>${e(h.ctaSecondary.label)}</a>` : ''}`;
   const topbars = (doc.sections || []).filter((x) => x.type === 'topbar' && x.visible !== false).map((x) => renderSection(x, ctx)).join('');
   const preview = ctx.preview
-    ? `<div class="preview-bar" role="status">미리보기 — 아직 게시되지 않은 내용입니다 (${e(ctx.preview === 'draft' ? '초안' : ctx.preview)})</div>`
+    ? `<div class="preview-bar" role="status">미리보기 — ${ctx.preview === 'draft' ? '초안입니다' : `${e(ctx.preview)} 버전입니다`}</div>`
     : '';
   return `${preview}${topbars}
   <header class="site-header" id="top">

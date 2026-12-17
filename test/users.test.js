@@ -145,3 +145,13 @@ test('free-mail addresses cannot earn a school/workplace badge', async () => {
   assert.match(requestCode(db, { target: 'me@pusan.ac.kr', purpose: 'email' }, FIXED_NOW).demoCode, /^[0-9]{6}$/);
   assert.match(requestCode(db, { target: 'me@company.co.kr', purpose: 'email' }, FIXED_NOW).demoCode, /^[0-9]{6}$/);
 });
+
+test('B4 (server side): the address saved on the account is the one the email token was issued for; an email sent in the request body is never used', async () => {
+  const db = await seeded();
+  const tokenA = verify(db, 'name@pusan.ac.kr', 'email');
+  const u = await createUser(db, baseInput(verify(db, '01077774444'), { emailToken: tokenA, email: 'other@example.com', org: 'other@example.com', nickname: '주소테스트' }), FIXED_NOW);
+  assert.equal(db.prepare('select org from users where id=?').get(u.id).org, 'name@pusan.ac.kr');
+  assert.equal(u.badge_type, 'school');
+  // 토큰은 한 번만 쓸 수 있다: 같은 토큰으로 다른 계정을 만들 수 없다
+  await assert.rejects(() => createUser(db, baseInput(verify(db, '01066664444'), { emailToken: tokenA, nickname: '주소테스트2' }), FIXED_NOW), (e) => e.status === 400 || e.status === 401);
+});

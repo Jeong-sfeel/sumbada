@@ -3,6 +3,7 @@
 import { esc, h, openDialog, toast } from '../common/dom.js';
 import { api } from '../common/api.js';
 import { ICONS } from '../common/icons.js';
+import { createLatestRead, createInFlight, isAccountChanged } from '../../../shared/edit-guard.js';
 
 let uid = 0;
 const nextId = () => `fb${++uid}`;
@@ -19,17 +20,27 @@ export function pickMedia() {
     </div></dialog>`);
     let result = null;
     const grid = dlg.querySelector('[data-grid]');
+    // 읽기는 가장 나중에 보낸 요청의 응답만 그린다: 창을 열 때의 느린 목록이 방금 올린 이미지가 든 새 목록을 덮지 못한다. 창을 닫은 뒤의 응답도 그리지 않는다.
+    const readLatest = createLatestRead();
+    const gate = createInFlight(); // 올리기는 한 번에 하나
     const load = async () => {
-      const { items } = await api('/api/admin/media');
+      const got = await readLatest(() => api('/api/admin/media'));
+      if (got.stale || !dlg.isConnected) return;
+      const { items } = got.value;
       grid.innerHTML = items.length ? items.map((m) => `<div class="media-card"><button class="pick" type="button" data-url="${esc(m.url)}" aria-label="${esc(m.alt || m.originalName)} 고르기"><img src="${esc(m.url)}" alt=""></button><div class="body"><span>${esc(m.alt || m.originalName)}</span></div></div>`).join('')
         : '<p class="muted col-full">아직 올린 이미지가 없어요. 위에서 올려 주세요.</p>';
     };
     const upload = async (file) => {
       if (!file) return;
+      if (!gate.tryStart()) { toast('이미지를 올리는 중이에요. 잠시 기다려 주세요.', 'info'); return; }
       const form = new FormData();
       form.append('file', file);
       form.append('alt', file.name.replace(/\.[^.]+$/, ''));
-      try { await api('/api/admin/media', { method: 'POST', form }); toast('이미지를 올렸어요.', 'ok'); load(); } catch (err) { toast(err.message, 'danger'); }
+      try {
+        await api('/api/admin/media', { method: 'POST', form });
+        toast('이미지를 올렸어요.', 'ok');
+        try { await load(); } catch (err) { toast(`이미지는 올렸지만 목록을 다시 읽지 못했어요. ${err.message}`, 'danger'); } // 올린 뒤 목록을 다시 읽는다
+      } catch (err) { toast(err.message, 'danger'); } finally { gate.end(); }
     };
     dlg.addEventListener('click', (ev) => {
       const p = ev.target.closest('[data-url]');
@@ -43,7 +54,7 @@ export function pickMedia() {
     dlg.addEventListener('close', () => { dlg.remove(); resolve(result); });
     document.body.appendChild(dlg);
     openDialog(dlg);
-    load().catch((err) => { grid.innerHTML = `<p class="error-text">${esc(err.message)}</p>`; });
+    load().catch((err) => { if (isAccountChanged(err)) return; grid.innerHTML = `<p class="error-text">${esc(err.message)}</p>`; });
   });
 }
 

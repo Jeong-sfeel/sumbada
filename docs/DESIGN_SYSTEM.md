@@ -279,7 +279,7 @@ v1.1.0 에서는 기존 컴포넌트 CSS 의 padding·gap 숫자를 토큰으로
 | `.notice-box-warn` | `--warn-soft` / `--warn-ink` | 주의할 것 |
 | `.notice-box-accent` | `--accent-soft` / `--accent-strong` | 다음 할 일 권유 |
 
-관리자 화면의 `.lock-banner`(잠금, 주의색)와 `.lock-banner-accent`(반려 사유)도 같은 색 규칙을 따릅니다.
+관리자 화면의 `.lock-banner`(잠금, 주의색)와 `.lock-banner-accent`(반려 사유, 그리고 '그 사이 다른 곳에서 바뀌었어요·삭제됐어요' 같은 충돌 안내)도 같은 색 규칙을 따릅니다. 다른 계정으로 로그인됐을 때 화면 맨 위에 고정되는 계정 잠금 띠 `.account-lock`(`base.css`, 회원 앱·관리자 화면 공통)은 `--warn-soft` 바탕에 `--warn-ink` 글자를 씁니다.
 
 ### 5.6 토스트 `.toast`
 
@@ -287,7 +287,7 @@ v1.1.0 에서는 기존 컴포넌트 CSS 의 padding·gap 숫자를 토큰으로
 
 | 클래스 | 표시 |
 |---|---|
-| `.toast-wrap` | 화면 아래 가운데 묶음 (`role="status"`, `aria-live="polite"`) |
+| `.toast-wrap` | 화면 아래 가운데 묶음 (`role="status"`, `aria-live="polite"`). 모달 창이 열려 있으면 가장 나중에 연 창 안에 두어 창 위에 보이고, 창이 닫히면 남은 창 또는 body 로 옮긴다. 알림은 눌림을 받지 않아 아래의 단추가 그대로 눌린다 |
 | `.toast-ok` | 초록 점 (`--ok-on-dark`) |
 | `.toast-danger` | 빨간 점 (`--danger-on-dark`) |
 | `.toast-info` | 노란 점 (`--bada`) |

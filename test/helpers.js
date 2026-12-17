@@ -8,6 +8,8 @@ export const FIXED_NOW = Date.parse('2026-11-20T03:00:00Z'); // KST 2026-11-20 1
 const ADMIN_USERNAMES = ['owner', 'publisher', 'editor', 'moderator'];
 export const TEST_ADMIN_PASSWORDS = Object.fromEntries(ADMIN_USERNAMES.map((u) => [u, `Tp-${randomBytes(12).toString('hex')}`]));
 export const SEED_ENV = { adminPasswords: TEST_ADMIN_PASSWORDS };
+// 첫 비밀번호를 바꾼 뒤의 값도 프로세스마다 새로 만든다. 접두사에 영문·숫자가 모두 있어 정책(영문+숫자, 10자 이상)을 항상 지킨다.
+export const CHANGED_ADMIN_PASSWORDS = Object.fromEntries(ADMIN_USERNAMES.map((u) => [u, `Cp9-${randomBytes(12).toString('hex')}`]));
 
 export function makeDb() {
   return openDb(':memory:');
@@ -56,6 +58,8 @@ export async function startApp(opts = {}) {
     const c = {
       base,
       setCsrf(v) { csrf = v; },
+      /** 쿠키·보안 토큰 머리글 (fetch 로 직접 보내는 시험용: 천천히 올리는 요청 등). */
+      authHeaders() { return { ...(jar.size ? { cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; ') } : {}), ...(csrf ? { 'x-csrf-token': csrf } : {}) }; },
       async raw(method, path, { body, headers = {}, form } = {}) {
         const h = { ...headers };
         if (jar.size) h.cookie = [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
@@ -83,7 +87,7 @@ export async function startApp(opts = {}) {
     };
     return c;
   };
-  return { base, db: made.db, client, close: async () => { await new Promise((r) => server.close(r)); made.close(); } };
+  return { base, app: made.app, db: made.db, client, close: async () => { await new Promise((r) => server.close(r)); made.close(); } };
 }
 
 export const INTERVIEW_ANSWERS = ['외향', '계획형', '감성', '활동파', ['러닝', '카페', '전시'], '광안리에서 러닝해요', '적당히 연락', '활동적인 데이트', '가끔', '비흡연', '±3살', ['거리'], '웃음이 많은 사람'];
@@ -108,8 +112,95 @@ export async function adminLogin(c, username) {
   if (login.status !== 200) throw new Error(`admin login failed: ${login.status} ${JSON.stringify(login.body)}`);
   c.setCsrf(login.body.csrf);
   if (login.body.mustChangePassword) {
-    const r = await c.json('POST', '/api/admin/auth/change-password', { current: TEST_ADMIN_PASSWORDS[username], next: `${username}-Changed!2026` });
+    const r = await c.json('POST', '/api/admin/auth/change-password', { current: TEST_ADMIN_PASSWORDS[username], next: CHANGED_ADMIN_PASSWORDS[username] });
     if (r.status !== 200) throw new Error(`change password failed: ${JSON.stringify(r.body)}`);
   }
   return c;
+}
+
+/**
+ * 테스트 전용: db.prepare 가 sql 이 re 와 맞는 첫 문장을 만들 때 한 번만 가로채고, 그 문장을 쓰는 동기 구간이 끝난 직후(비밀번호 검사 같은 await 중)에 fn 을 실행한다.
+ * 요청 처리 도중에 다른 요청이 DB 를 바꾸는 경우를 흉내 낸다. 실행된 뒤에는 원래대로 돌려 놓는다.
+ */
+export function onceAfterQuery(db, re, fn) {
+  const original = db.prepare;
+  db.prepare = function prepare(sql) {
+    const st = original.call(this, sql);
+    if (re.test(sql)) {
+      delete db.prepare; // 원래 메서드로 복구 (한 번만 가로챔)
+      queueMicrotask(fn);
+    }
+    return st;
+  };
+}
+
+/**
+ * 테스트 전용: sql 이 re 와 맞는 첫 문장을 만들려는 순간 오류를 한 번 던진다 (그 뒤에는 원래대로 돌려 놓는다).
+ * 여러 문장을 이어서 실행하는 처리의 중간이 실패하는 경우를 흉내 낸다 — 앞 문장의 결과가 남는지(확정됐는지) 확인할 때 쓴다.
+ */
+export function failOnceOnQuery(db, re, message = 'injected failure') {
+  const original = db.prepare;
+  db.prepare = function prepare(sql) {
+    if (re.test(sql)) {
+      delete db.prepare;
+      throw new Error(message);
+    }
+    return original.call(this, sql);
+  };
+}
+
+/** 관리자 화면이 하는 대로: 지금 초안을 읽어 그 updatedAt 을 함께 보내 저장한다 (값 없이 덮어쓰는 저장은 400). */
+export async function saveDraftHttp(c, doc) {
+  const d = (await c.json('GET', '/api/admin/content')).body.draft;
+  return c.json('PUT', '/api/admin/content/draft', { doc, baseUpdatedAt: d.updatedAt });
+}
+
+/** 관리자 화면이 하는 대로: 승인 대기 정보에서 요청의 확인값(requestHash)을 읽어 그 값과 함께 승인·반려한다. */
+export async function decideContentHttp(c, action, extra = {}) {
+  const d = (await c.json('GET', '/api/admin/content')).body.draft;
+  return c.json('POST', `/api/admin/content/${action}`, { requestHash: d.requestHash, ...extra });
+}
+
+/** 게시판 글도 같다: 대기 중인 글의 requestHash 를 읽어 그 값과 함께 승인·반려한다. */
+export async function decidePostHttp(c, id, action, extra = {}) {
+  const p = (await c.json('GET', `/api/admin/posts/${id}`)).body.post;
+  return c.json('POST', `/api/admin/posts/${id}/${action}`, { requestHash: p.requestHash, ...extra });
+}
+
+/** 승인 화면이 하는 대로: 지금 초안을 읽어 그 updatedAt 을 baseUpdatedAt 으로 함께 보내 승인을 요청한다 (값 없는 요청은 400). */
+export async function requestContentHttp(c, memo = '') {
+  const d = (await c.json('GET', '/api/admin/content')).body.draft;
+  return c.json('POST', '/api/admin/content/request', { memo, baseUpdatedAt: d.updatedAt });
+}
+
+/** 게시글도 같다: 지금 글의 확인값(contentHash)을 baseHash 로 보내 승인을 요청한다. */
+export async function requestPostHttp(c, id) {
+  const p = (await c.json('GET', `/api/admin/posts/${id}`)).body.post;
+  return c.json('POST', `/api/admin/posts/${id}/request`, { baseHash: p.contentHash });
+}
+
+/** 게시글 수정: 지금 글의 확인값을 baseHash 로 함께 보낸다. */
+export async function updatePostHttp(c, id, body) {
+  const p = (await c.json('GET', `/api/admin/posts/${id}`)).body.post;
+  return c.json('PUT', `/api/admin/posts/${id}`, { ...body, baseHash: p.contentHash });
+}
+
+/** 설정 화면이 하는 대로: 지금 설정을 읽어, 보내는 키들의 값을 base 로 함께 보내 저장한다 (base 없는 저장은 400, 그 사이 바뀌었으면 409). */
+export async function saveSettingsHttp(c, patch) {
+  const current = (await c.json('GET', '/api/admin/settings')).body.settings;
+  const base = Object.fromEntries(Object.keys(patch).map((k) => [k, current[k]]));
+  return c.json('PUT', '/api/admin/settings', { ...patch, base });
+}
+
+/** 마이페이지가 하는 대로: 지금 내 정보를 읽어, 보내는 칸마다 읽은 값을 base 로 함께 보내 저장한다 (base 없는 칸은 400, 그 사이 바뀌었으면 409 profile_changed). */
+export async function saveProfileHttp(c, patch) {
+  const cur = (await c.json('GET', '/api/app/me')).body.user;
+  const base = Object.fromEntries(Object.keys(patch).map((k) => [k, cur[k]]));
+  return c.json('PUT', '/api/app/me', { ...patch, base });
+}
+
+/** 시간표도 같다: 지금 내 시간표를 읽어 base 로 함께 보내 저장한다 (base 없으면 400, 그 사이 바뀌었으면 409 availability_changed). */
+export async function saveAvailabilityHttp(c, pattern) {
+  const cur = (await c.json('GET', '/api/app/me')).body.user.availability;
+  return c.json('PUT', '/api/app/me/availability', { pattern, base: cur });
 }

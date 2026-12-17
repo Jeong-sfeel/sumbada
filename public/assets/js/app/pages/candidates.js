@@ -4,6 +4,8 @@ import { $, esc, toast, h, openDialog, debounce } from '../../common/dom.js';
 import { ICONS } from '../../common/icons.js';
 import { avatarOf, personMeta, badges, keywordChips, traitChips } from '../ui.js';
 import { DISTRICT_LIST } from '../../auth/districts.js';
+import { createLatestRead, isConflictError } from '../../../../shared/edit-guard.js';
+import { isAccountChangedError } from '../../../../shared/member-guard.js';
 
 export async function render(ctx) {
   const { main } = ctx;
@@ -23,6 +25,8 @@ export async function render(ctx) {
   const form = $('[data-filters]', main);
   const grid = $('[data-grid]', main);
   let items = [];
+  // 읽기는 가장 나중에 보낸 요청의 응답만 그린다 (필터를 빠르게 바꿀 때 옛 조건의 목록이 지금 조건 아래에 그려지지 않게, 늦은 옛 요청의 오류도 알리지 않는다).
+  const readLatest = createLatestRead();
 
   function card(x) {
     const c = x.candidate;
@@ -41,13 +45,29 @@ export async function render(ctx) {
     const qs = new URLSearchParams();
     for (const [k, v] of fd) if (v) qs.set(k, v);
     grid.innerHTML = '<div class="app-loading col-full"><span class="spinner" aria-label="불러오는 중"></span></div>';
-    const r = await api(`/api/app/candidates?${qs}`);
+    let got;
+    try {
+      got = await readLatest(() => api(`/api/app/candidates?${qs}`));
+    } catch (err) {
+      // 가장 나중 요청이 실패했다: 돌아가는 표시(spinner)를 그대로 두지 않고 이유를 보여 준다. 오류는 부른 쪽이 알린다.
+      if (ctx.isActive()) grid.innerHTML = `<div class="empty col-full"><p class="empty-desc">${esc(err.message)}</p></div>`;
+      throw err;
+    }
+    if (got.stale || !ctx.isActive()) return;
+    const r = got.value;
     items = r.items;
     $('[data-left]', main).textContent = `오늘 관심 ${r.interestLeft}번 남음`;
     $('[data-count]', main).textContent = `${items.length}명`;
     grid.innerHTML = items.length
       ? items.map(card).join('')
       : '<div class="empty col-full"><p class="empty-title">조건에 맞는 후보가 없어요</p><p class="empty-desc">검색어나 필터를 바꿔 보세요.</p></div>';
+  }
+
+  // 서버에 관심이 가 있는 상태로 하트를 그린다 (목록의 값도 맞춘다).
+  function markSent(heart) {
+    const x = items.find((i) => i.candidate.id === Number(heart.dataset.heart));
+    if (x) x.interested = true;
+    if (heart.isConnected) heart.outerHTML = `<button class="heart is-on" type="button" aria-pressed="true">${ICONS.heartFill}관심 보냄</button>`;
   }
 
   function detail(id, opener) {
@@ -73,22 +93,30 @@ export async function render(ctx) {
     const open = ev.target.closest('[data-open]');
     if (open) return detail(Number(open.dataset.open), open);
     const heart = ev.target.closest('[data-heart]');
-    if (!heart || heart.classList.contains('is-on')) return undefined;
+    if (!heart || heart.classList.contains('is-on') || heart.disabled) return undefined;
     heart.disabled = true;
     try {
       const r = await api(`/api/app/candidates/${heart.dataset.heart}/interest`, { method: 'POST' });
-      const x = items.find((i) => i.candidate.id === Number(heart.dataset.heart));
-      if (x) x.interested = true;
-      heart.outerHTML = `<button class="heart is-on" type="button" aria-pressed="true">${ICONS.heartFill}관심 보냄</button>`;
+      if (!ctx.isActive()) return undefined;
+      markSent(heart);
       $('[data-left]', main).textContent = `오늘 관심 ${r.interestLeft}번 남음`;
-      toast(r.matchId ? '서로 관심을 보냈어요! 매칭됐어요 💌' : '관심을 보냈어요. 상대도 관심을 보내면 매칭돼요.', r.matchId ? 'ok' : 'info');
+      toast(r.matchId ? '서로 관심을 보냈어요! 매칭됐어요 💌' : '관심을 보냈어요. 상대도 관심을 보내거나 수락하면 매칭돼요.', r.matchId ? 'ok' : 'info');
     } catch (err) {
-      heart.disabled = false;
+      if (!ctx.isActive()) return undefined;
+      if (isAccountChangedError(err)) return undefined; // 화면 전체 잠금 안내만 남긴다
       toast(err.message, 'danger');
+      if (err.code === 'already_interested') {
+        // 서버에는 이미 관심이 가 있다 (다른 창에서 보냈다) → 하트를 '보냄' 상태로 두고, 남은 횟수는 옛 값일 수 있으니 목록을 서버에서 다시 읽어 맞춘다.
+        markSent(heart);
+        await load().catch((e) => { if (ctx.isActive() && !isAccountChangedError(e)) toast(e.message, 'danger'); });
+      } else if (isConflictError(err)) {
+        // 그 밖의 409 (오늘 한도를 다 썼다 …): 화면의 남은 횟수·하트가 옛 값일 수 있으니 서버의 지금 목록을 다시 읽는다.
+        await load().catch((e) => { if (ctx.isActive() && !isAccountChangedError(e)) toast(e.message, 'danger'); });
+      } else heart.disabled = false;
     }
     return undefined;
   });
-  form.addEventListener('input', debounce(() => load().catch((e) => toast(e.message, 'danger')), 300));
-  form.addEventListener('reset', () => setTimeout(() => load(), 0));
+  form.addEventListener('input', debounce(() => load().catch((e) => { if (!isAccountChangedError(e)) toast(e.message, 'danger'); }), 300));
+  form.addEventListener('reset', () => setTimeout(() => load().catch((e) => { if (!isAccountChangedError(e)) toast(e.message, 'danger'); }), 0));
   await load();
 }

@@ -130,3 +130,25 @@ test('explain never praises a feature that is bad for this pair', () => {
   assert.doesNotMatch(e.sentence, /가까/);
   assert.doesNotMatch(e.sentence, /관심사/);
 });
+
+// ----- 관문 ① 4차-c: 추천 이유 문장은 점수가 말하는 만큼만 -----
+const onlyFeature = (key) => ({ w: Object.fromEntries(FEATURE_KEYS.map((k) => [k, k === key ? 1 : 0])), b: 0 });
+
+test('4c-12: "딱 맞아요" only when the age score is 1; a candidate a little outside the wanted range is "가까워요"', () => {
+  const inside = { ...base, birth_year: 2000 }; // 26세, 원하는 23~28세 안
+  const outside = { ...base, birth_year: 1997 }; // 29세, 1살 벗어남 → 점수 0.8
+  const a = explain(onlyFeature('age'), featureVector(base, inside, 2026), base, inside);
+  assert.equal(a.sentence, '원하는 나이대에 딱 맞아요.');
+  const phi = featureVector(base, outside, 2026);
+  assert.ok(phi.age > 0.5 && phi.age < 1, String(phi.age));
+  const b = explain(onlyFeature('age'), phi, base, outside);
+  assert.equal(b.sentence, '원하는 나이대와 가까워요.');
+  assert.doesNotMatch(b.sentence, /딱 맞/);
+});
+
+test('4c-3: the verified reason says the badge exists, not that the profile can be trusted', () => {
+  const c = { ...base, badge_verified: 1, badge_type: 'school' };
+  const e = explain(onlyFeature('verified'), featureVector(base, c, 2026), base, c);
+  assert.equal(e.sentence, '학교 인증 배지가 있어요.');
+  assert.doesNotMatch(e.sentence, /믿을 수/);
+});

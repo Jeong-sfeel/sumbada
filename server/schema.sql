@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS daily_picks (
   candidate_id INTEGER NOT NULL,
   score        REAL NOT NULL,
   reason       TEXT NOT NULL,   -- explain() 결과 JSON
-  source       TEXT NOT NULL DEFAULT 'top', -- 'top' | 'explore' | 'incoming'
+  source       TEXT NOT NULL DEFAULT 'top', -- 'top' | 'explore' | 'incoming' | 'intro' (intro: 상대가 나를 고르면서 함께 써 준 줄, 또는 나를 먼저 소개받은 사람)
   action       TEXT,            -- NULL | 'accept' | 'pass'
   acted_at     INTEGER,
   created_at   INTEGER NOT NULL,

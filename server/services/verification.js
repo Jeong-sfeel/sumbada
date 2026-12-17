@@ -19,6 +19,20 @@ export function effectiveVerifyMode(db) {
   return mode === 'demo' && !getSetting(db, 'demo_mode') ? 'admin' : mode;
 }
 
+/**
+ * 쓰지 않은 인증 기록(받은 코드, 확인만 하고 아직 가입에 쓰지 않은 토큰)을 DB 에서 지웁니다.
+ * 인증 방식이 바뀔 때 부르면, 이전 방식에서 받은 코드·토큰이 새 방식에서 통하지 않습니다.
+ * 설정을 바꾸는 쪽의 트랜잭션 안에서 부르세요 (설정과 함께 확정되거나 함께 취소되도록).
+ */
+export function deletePendingVerifications(db) {
+  db.prepare('delete from verifications where used_at is null').run();
+}
+
+/** 메모리에 둔 평문 코드('관리자 확인' 방식)를 비웁니다. 트랜잭션이 확정된 뒤에 부르세요 (취소됐는데 비우지 않도록). */
+export function clearPendingPlainCodes() {
+  pendingPlain.clear();
+}
+
 export function normalizeTarget(target, purpose) {
   if (purpose === 'phone') {
     const digits = String(target ?? '').replace(/\D/g, '');
@@ -31,6 +45,13 @@ export function normalizeTarget(target, purpose) {
     return email;
   }
   throw new HttpError(400, 'invalid_purpose', '인증 종류가 올바르지 않아요.');
+}
+
+/** 로그용: @ 앞은 첫 2글자 + ***(2글자 이하면 첫 글자 + ***), 도메인은 그대로. */
+export function maskEmail(email) {
+  const [name, ...rest] = String(email || '').split('@');
+  const domain = rest.join('@');
+  return `${[...name].slice(0, [...name].length <= 2 ? 1 : 2).join('')}***${domain ? `@${domain}` : ''}`;
 }
 
 export function maskPhone(digits) {
@@ -50,7 +71,8 @@ export function requestCode(db, { target, purpose }, now = Date.now()) {
   const code = String(randomInt(0, 1000000)).padStart(6, '0');
   db.prepare('insert into verifications(target, purpose, code_hash, expires_at, created_at) values (?,?,?,?,?)')
     .run(t, purpose, sha(`${purpose}:${t}:${code}`), now + CODE_TTL, now);
-  console.log(`[인증] ${purpose === 'phone' ? '휴대폰' : '이메일'} ${purpose === 'phone' ? maskPhone(t) : t} 인증번호 요청 (방식: ${mode})${mode === 'demo' ? ` — 코드 ${code}` : ''}`);
+  // 서버 로그에는 인증번호를 남기지 않고(데모 방식은 응답으로만 주고, 관리자 확인 방식은 [인증 코드 조회]로만 본다), 이메일은 가려서 남긴다.
+  console.log(`[인증] ${purpose === 'phone' ? '휴대폰' : '이메일'} ${purpose === 'phone' ? maskPhone(t) : maskEmail(t)} 인증번호 요청 (방식: ${mode})`);
   if (mode === 'demo') return { expiresIn: CODE_TTL / 1000, demoCode: code };
   // 평문 코드는 관리자가 전달해야 하는 '관리자 확인' 방식에서만 메모리에 둡니다.
   pendingPlain.set(`${purpose}:${t}`, { target: t, purpose, code, expiresAt: now + CODE_TTL });

@@ -1,6 +1,7 @@
 // 가입 — 4단계: 휴대폰 인증 → 기본 정보 → (선택) 학교·회사 이메일 → 비밀번호
 import { api } from '../common/api.js';
-import { $, esc, toast } from '../common/dom.js';
+import { $, $$, esc, toast } from '../common/dom.js';
+import { isStaleResponse, unverifiedAddressMessage, isBlankAddress } from '../../../shared/edit-guard.js';
 import { DISTRICT_LIST } from './districts.js';
 
 const root = document.getElementById('root');
@@ -19,9 +20,20 @@ function shell(inner) {
 const errBox = () => '<p class="error-text mt-3" data-err role="alert"></p>';
 const showErr = (msg) => { const el = $('[data-err]', root); if (el) el.textContent = msg || ''; };
 
+// 인증번호 요청·인증 확인이 진행 중인 동안에는 [인증번호 받기]·[확인] 과 [이전]·[다음] 을 잠그고, 번호·주소·인증번호 입력칸도 고칠 수 없게 한다
+// (같은 단계에서 요청이 겹치지 않게, 응답을 기다리는 동안 단계나 주소가 바뀌지 않게). 입력칸은 disabled 가 아니라 읽기 전용이라 [인증번호 받기] 뒤에 인증번호 칸으로 포커스를 옮길 수 있다.
+function setBusy(form, on) {
+  form.dataset.busy = on ? '1' : '';
+  $$('[data-send], [data-verify], [data-back], [data-next], button[type=submit]', form).forEach((b) => { b.disabled = on; });
+  $$('input', form).forEach((i) => { i.readOnly = on; });
+}
+
+// 요청을 보낸 단계(step)와 지금 단계가 다르면 true. 그때 온 응답은 화면에 쓰지 않는다 (다른 단계에 적던 값이 지워지거나 엉뚱한 칸에 글이 찍히지 않게).
+const stepChanged = (step) => isStaleResponse(step, state.step);
+
 // ---------------------------------------------------------------- 1. 휴대폰
 function stepPhone() {
-  shell(`<h1>휴대폰 인증</h1><p class="sub">바다가 안전한 만남을 위해 모든 회원의 휴대폰을 확인해요.</p>
+  shell(`<h1>휴대폰 인증</h1><p class="sub">바다가 안전한 만남을 위해 가입할 때 휴대폰 번호를 인증해요.</p>
     <form class="form card-bare mt-6" data-form novalidate>
       <div class="form-row"><label for="phone">휴대폰 번호</label>
         <div class="inline-field"><input id="phone" name="phone" type="tel" inputmode="numeric" placeholder="010-0000-0000" autocomplete="tel" value="${esc(state.phone)}" required>
@@ -37,29 +49,42 @@ function stepPhone() {
     </form>
     <p class="auth-foot">이미 가입했나요? <a href="/login">로그인</a></p>`);
   const form = $('[data-form]', root);
-  $('[data-send]', root).addEventListener('click', async (ev) => {
+  $('[data-send]', root).addEventListener('click', async () => {
+    if (form.dataset.busy) return;
     showErr('');
-    ev.target.disabled = true;
+    // 이 요청의 주소를 지역 변수에 잡아 둔다. 응답이 왔을 때 입력칸에 보이는 번호가 다르면 그 응답은 버린다.
+    const requested = form.phone.value.trim();
+    const step = state.step;
+    state.phone = requested;
+    setBusy(form, true);
     try {
-      state.phone = form.phone.value.trim();
-      const r = await api('/api/auth/request-code', { method: 'POST', body: { target: state.phone, purpose: 'phone' } });
+      const r = await api('/api/auth/request-code', { method: 'POST', body: { target: requested, purpose: 'phone' } });
+      if (isStaleResponse(requested, form.phone.value.trim()) || stepChanged(step)) return;
       $('[data-code-area]', root).hidden = false;
       $('[data-demo]', root).innerHTML = r.demoCode
         ? `<div class="demo-code"><span class="dot-bada"></span><span>데모 인증번호</span><b>${esc(r.demoCode)}</b></div><p class="hint mt-2">실제 문자는 보내지 않습니다. 5분 안에 입력해 주세요.</p>`
         : '<div class="notice-box mt-3">운영자 확인 방식이에요. 인증번호는 운영자에게 받아 주세요. (5분 안에 입력)</div>';
       form.code.focus();
-      ev.target.textContent = '다시 받기';
-    } catch (err) { showErr(err.message); } finally { ev.target.disabled = false; }
+      $('[data-send]', form).textContent = '다시 받기';
+    } catch (err) { if (!isStaleResponse(requested, form.phone.value.trim()) && !stepChanged(step)) showErr(err.message); } finally { setBusy(form, false); }
   });
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
+    if (form.dataset.busy) return;
     showErr('');
+    // 인증번호를 받은 번호(state.phone)와 입력칸의 번호가 같을 때만 확인한다. 받은 뒤에 번호를 고쳤다면 그 번호는 아직 인증하지 않은 것이다.
+    const notVerified = unverifiedAddressMessage('phone', form.phone.value, state.phone);
+    if (notVerified) return showErr(notVerified);
+    const target = state.phone;
+    const step = state.step;
+    setBusy(form, true);
     try {
-      const r = await api('/api/auth/verify-code', { method: 'POST', body: { target: state.phone, purpose: 'phone', code: form.code.value.trim() } });
+      const r = await api('/api/auth/verify-code', { method: 'POST', body: { target, purpose: 'phone', code: form.code.value.trim() } });
+      if (isStaleResponse(target, form.phone.value.trim()) || stepChanged(step)) return;
       state.phoneToken = r.token;
       state.step = 2;
       render();
-    } catch (err) { showErr(err.message); }
+    } catch (err) { if (!isStaleResponse(target, form.phone.value.trim()) && !stepChanged(step)) showErr(err.message); } finally { setBusy(form, false); }
   });
 }
 
@@ -119,23 +144,57 @@ function stepEmail() {
     </form>`);
   const form = $('[data-form]', root);
   $('[data-back]', root).addEventListener('click', () => { state.step = 2; render(); });
-  $('[data-next]', root).addEventListener('click', () => { state.step = 4; render(); });
+  $('[data-next]', root).addEventListener('click', () => {
+    // 가입 때 저장되는 주소는 인증을 마친 주소뿐이다. 입력칸이 그 주소와 다르면 그대로 넘어가지 않는다.
+    // 이메일은 선택 항목이라, 인증을 마친 뒤 입력칸을 비웠으면 인증을 버리고 이메일 없이 넘어간다 (인증 토큰과 주소를 비운다).
+    if (state.emailToken) {
+      if (isBlankAddress(form.email.value)) { state.emailToken = ''; state.email = ''; } else {
+        const notVerified = unverifiedAddressMessage('email', form.email.value, state.email);
+        if (notVerified) return showErr(notVerified);
+      }
+    }
+    state.step = 4;
+    render();
+  });
   $('[data-send]', root).addEventListener('click', async () => {
+    if (form.dataset.busy) return;
     showErr('');
+    // 이 요청의 주소를 지역 변수에 잡아 둔다. 응답이 왔을 때 입력칸에 보이는 주소가 다르면 그 응답은 버린다 (토큰·안내를 바꾸지 않는다).
+    const requested = form.email.value.trim();
+    const step = state.step;
+    setBusy(form, true);
     try {
-      state.email = form.email.value.trim();
-      const r = await api('/api/auth/request-code', { method: 'POST', body: { target: state.email, purpose: 'email' } });
+      const next = requested;
+      if (next !== state.email) {
+        // 다른 주소로 인증번호를 다시 받으면 앞서 받은 인증은 쓸 수 없다. 새 주소 인증을 마치지 않으면 이메일 없이 가입된다.
+        state.emailToken = null;
+        $('.verified-line', root)?.remove();
+        $('[data-next]', root).textContent = '건너뛰고 다음';
+      }
+      state.email = next;
+      const r = await api('/api/auth/request-code', { method: 'POST', body: { target: requested, purpose: 'email' } });
+      if (isStaleResponse(requested, form.email.value.trim()) || stepChanged(step)) return;
       $('[data-code-area]', root).hidden = false;
       $('[data-demo]', root).innerHTML = r.demoCode ? `<div class="demo-code"><span class="dot-bada"></span><span>데모 인증번호</span><b>${esc(r.demoCode)}</b></div><p class="hint mt-2">실제 메일은 보내지 않습니다.</p>` : '<div class="notice-box">운영자에게 인증번호를 받아 주세요.</div>';
-    } catch (err) { showErr(err.message); }
+    } catch (err) { if (!isStaleResponse(requested, form.email.value.trim()) && !stepChanged(step)) showErr(err.message); } finally { setBusy(form, false); }
   });
   $('[data-verify]', root).addEventListener('click', async () => {
+    if (form.dataset.busy) return;
     showErr('');
+    // 인증번호를 받은 주소(state.email)와 입력칸의 주소가 같을 때만 확인한다.
+    const notVerified = unverifiedAddressMessage('emailCode', form.email.value, state.email);
+    if (notVerified) return showErr(notVerified);
+    const target = state.email;
+    const step = state.step;
+    setBusy(form, true);
     try {
-      state.emailToken = (await api('/api/auth/verify-code', { method: 'POST', body: { target: state.email, purpose: 'email', code: form.code.value.trim() } })).token;
+      const { token } = await api('/api/auth/verify-code', { method: 'POST', body: { target, purpose: 'email', code: form.code.value.trim() } });
+      if (isStaleResponse(target, form.email.value.trim())) return; // 입력칸이 다른 주소를 보이고 있으면 이 인증은 쓰지 않는다
+      state.emailToken = token;
+      if (stepChanged(step)) return; // 다른 단계로 넘어간 뒤에 온 응답: 인증 결과만 기억하고 화면은 다시 그리지 않는다
       toast('이메일 인증을 마쳤어요.', 'ok');
       render();
-    } catch (err) { showErr(err.message); }
+    } catch (err) { if (!isStaleResponse(target, form.email.value.trim()) && !stepChanged(step)) showErr(err.message); } finally { setBusy(form, false); }
   });
 }
 
@@ -155,16 +214,17 @@ function stepPassword() {
     showErr('');
     if (form.pw.value.length < 8) return showErr('비밀번호는 8자 이상이어야 해요.');
     if (form.pw.value !== form.pw2.value) return showErr('비밀번호가 서로 달라요.');
-    const btn = $('button[type=submit]', form);
-    btn.disabled = true;
+    setBusy(form, true); // 요청 중에는 비밀번호 두 칸과 [이전]·제출 단추를 모두 잠근다 (다른 단계와 같은 잠금)
+    let signedUp = false;
     try {
       await api('/api/auth/signup', { method: 'POST', body: { ...state.info, phoneToken: state.phoneToken, emailToken: state.emailToken || undefined, password: form.pw.value } });
+      signedUp = true; // 가입이 끝났다: 페이지가 넘어가는 동안 단추를 다시 풀지 않는다 (한 번 더 누르면 phone_taken 으로 거절돼 첫 단계로 돌아간다)
       location.href = '/app/interview';
     } catch (err) {
       showErr(err.message);
       if (['invalid_token', 'phone_taken'].includes(err.code)) { state.step = 1; setTimeout(render, 1600); }
       if (['nickname_taken', 'invalid_birthYear', 'invalid_district'].includes(err.code)) { state.step = 2; setTimeout(render, 1600); }
-    } finally { btn.disabled = false; }
+    } finally { if (!signedUp) setBusy(form, false); }
   });
 }
 

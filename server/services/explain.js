@@ -4,7 +4,7 @@ import { BUSAN_DISTRICTS, distanceKm } from '../lib/geo.js';
 
 const FALLBACK = '새로운 인연을 시험해 볼게요';
 
-function textFor(key, u, c) {
+function textFor(key, u, c, phi = {}) {
   switch (key) {
     case 'interest': {
       const shared = (u.keywords || []).filter((k) => (c.keywords || []).includes(k));
@@ -24,7 +24,8 @@ function textFor(key, u, c) {
       return '연애관이 비슷해요';
     }
     case 'age':
-      return '원하는 나이대에 딱 맞아요';
+      // 나이 점수는 원하는 범위 안일 때만 1, 벗어나면 1살당 0.2 씩 내려가요 (features.js ageFit)
+      return phi.age >= 1 ? '원하는 나이대에 딱 맞아요' : '원하는 나이대와 가까워요';
     case 'distance': {
       if (u.district && u.district === c.district) return `둘 다 ${u.district}라 가까워요`;
       const a = BUSAN_DISTRICTS[u.district];
@@ -37,7 +38,7 @@ function textFor(key, u, c) {
     case 'job':
       return `같은 ${JOB_LABELS[c.job_type] || ''}이라 일상 이야기가 잘 통할 거예요`.replace('  ', ' ');
     case 'verified':
-      return `${BADGE_LABELS[c.badge_type] || '인증'} 배지가 있는 믿을 수 있는 프로필이에요`;
+      return `${BADGE_LABELS[c.badge_type] || '인증'} 배지가 있어요`;
     default:
       return FEATURE_LABELS[key];
   }
@@ -50,7 +51,7 @@ export function explain(model, phi, u, c) {
     .filter((x) => x.contribution > 1e-9 && (phi[x.key] ?? 0.5) > 0.5 && (model.w[x.key] ?? 1) > 0)
     .sort((a, b) => b.contribution - a.contribution)
     .slice(0, 3)
-    .map((x) => ({ ...x, label: FEATURE_LABELS[x.key], text: textFor(x.key, u, c) }));
+    .map((x) => ({ ...x, label: FEATURE_LABELS[x.key], text: textFor(x.key, u, c, phi) }));
   if (!contrib.length) return { top: [], sentence: FALLBACK };
   return { top: contrib, sentence: contrib.map((t) => t.text).join('. ') + '.' };
 }

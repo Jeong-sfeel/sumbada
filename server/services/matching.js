@@ -14,6 +14,8 @@ export function createMatch(db, a, b, now = Date.now()) {
 
 /** from → to 긍정 신호 이후 호출. 매칭되면 match id, 아니면 null. */
 export function registerPositive(db, fromId, toId, now = Date.now(), { delayMs = 3000 } = {}) {
+  // 어느 쪽이든 이용 중(active)이 아니면(정지·없음) 매칭도 데모 응답 예약도 만들지 않는다.
+  if (db.prepare("select count(*) c from users where id in (?,?) and status='active'").get(fromId, toId).c !== 2) return null;
   const reciprocal = db.prepare("select 1 from decisions where from_id=? and to_id=? and kind in ('accept','interest')").get(toId, fromId);
   if (reciprocal) return createMatch(db, fromId, toId, now);
   const to = db.prepare('select is_demo from users where id=?').get(toId);

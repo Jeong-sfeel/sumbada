@@ -1,5 +1,5 @@
 // 디자인 시스템 규칙 검사 (v3)
-// CSS·JS 파일을 직접 읽어서 토큰·대비·이름 규칙이 지켜지는지 확인합니다. 화면을 띄우지 않는 정적 검사예요.
+// CSS·JS 파일을 직접 읽어서 토큰·대비·이름 규칙이 지켜지는지 확인합니다. 화면을 띄우지 않는 정적 검사예요. 이 파일의 시험은 모두 소스 글자를 읽는 검사라서 이름에 [소스 확인] 을 따로 붙이지 않습니다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
@@ -221,4 +221,20 @@ test('문서: docs/DESIGN_SYSTEM.md 가 모든 토큰과 컴포넌트 변형을 
   const variants = [...new Set([...base.matchAll(/\.((?:btn|badge|chip|notice-box|toast)-[a-z-]+)/g)].map((m) => m[1]))];
   const missingVariants = variants.filter((v) => !doc.includes(`.${v}`));
   assert.deepEqual(missingVariants, [], '문서에 없는 변형 클래스');
+});
+
+test('JS 가 코드로 붙이는 style (cssText·setAttribute("style")·style.color 등): 글자 크기·색(hex, rgb)을 직접 쓰지 않는다 (계정 잠금 띠 account-lock.js 포함)', () => {
+  const bad = [];
+  for (const { file, src } of JS) {
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    for (const m of code.matchAll(/(cssText\s*=|setAttribute\(\s*['"]style['"]\s*,)([^\n]*)/g)) {
+      if (/font-size|#[0-9a-f]{3,6}\b|rgba?\(/i.test(m[2])) bad.push(`${file}: ${m[0].slice(0, 90)}`);
+    }
+    // cssText 에 상수 이름을 넘기는 경우 (const X_STYLE = '...') 도 잡는다
+    for (const m of code.matchAll(/const\s+\w*STYLE\w*\s*=\s*(['"`][^\n]*)/g)) {
+      if (/font-size|#[0-9a-f]{3,6}\b|rgba?\(/i.test(m[1])) bad.push(`${file}: ${m[0].slice(0, 90)}`);
+    }
+    for (const m of code.matchAll(/\.style\.(color|background|backgroundColor|fontSize|borderColor)\s*=/g)) bad.push(`${file}: ${m[0]}`);
+  }
+  assert.deepEqual(bad, []);
 });

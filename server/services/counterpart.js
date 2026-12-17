@@ -42,6 +42,8 @@ function isBlockedEither(db, a, b) {
 registerHandler('respond', (db, row, now) => {
   const { demo_id: demoId, target_id: targetId } = row;
   if (isBlockedEither(db, demoId, targetId)) return;
+  // 응답을 기다리는 사이 어느 쪽이든 정지됐으면 결정 줄도 매칭도 만들지 않는다 (차단과 같은 방식).
+  if (db.prepare("select count(*) c from users where id in (?,?) and status='active'").get(demoId, targetId).c !== 2) return;
   const decided = db.prepare("select 1 from decisions where from_id=? and to_id=? and kind in ('accept','pass')").get(demoId, targetId);
   if (decided) return;
   const demo = hydrateUser(db.prepare('select * from users where id=?').get(demoId));

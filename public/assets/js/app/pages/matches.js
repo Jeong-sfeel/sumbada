@@ -6,7 +6,7 @@ import { avatarOf, personMeta, APPT_STATUS, badges } from '../ui.js';
 export async function render(ctx) {
   const { main } = ctx;
   const { items } = await api('/api/app/matches');
-  main.innerHTML = `<div class="page-head"><div><h1>매칭·대화</h1><p>서로 수락한 분들이에요. 대화하고 바다에게 약속을 부탁해 보세요.</p></div></div>
+  main.innerHTML = `<div class="page-head"><div><h1>매칭·대화</h1><p>서로 마음이 통한 분들이에요. 대화하고 바다에게 약속을 부탁해 보세요.</p></div></div>
     ${items.length ? `<div class="match-list">${items.map((m) => `<a class="match-row" href="/app/matches/${m.id}">
         <img src="${avatarOf(m.partner)}" alt="">
         <div class="min-w-0"><b>${esc(m.partner.nickname)}</b> <span class="small muted">${personMeta(m.partner)}</span> ${badges(m.partner)}

@@ -5,7 +5,8 @@ import { requestCode, checkCode, effectiveVerifyMode } from '../services/verific
 import { createUser, loginUser, publicView } from '../services/users.js';
 import { getSetting } from '../services/settings.js';
 import { createSession, destroySession, setSessionCookie, clearSessionCookie, readCookie, COOKIE } from '../auth/sessions.js';
-import { loadUser } from '../auth/middleware.js';
+import { loadUser, assertActor } from '../auth/middleware.js';
+import { actorTag } from '../services/data-marker.js';
 
 export function authRouter() {
   const r = Router();
@@ -37,6 +38,9 @@ export function authRouter() {
   }));
 
   r.post('/logout', (req, res) => {
+    // 옛 탭의 [로그아웃] 이 같은 브라우저에서 새로 로그인한 다른 계정을 로그아웃시키지 않게: 로그인한 계정이 있고 머리글이 다른 계정을 말하면 거절한다 (로그인·가입·me 는 검사하지 않는다).
+    const current = loadUser(req);
+    if (current) assertActor(req, `u${current.id}`);
     destroySession(req.app.locals.ctx.db, 'user', readCookie(req, COOKIE.user));
     clearSessionCookie(res, 'user');
     res.json({ ok: true });
@@ -45,8 +49,10 @@ export function authRouter() {
   r.get('/me', (req, res) => {
     const { db, agent } = req.app.locals.ctx;
     const user = loadUser(req);
+    const active = user && user.status === 'active';
     res.json({
-      user: user && user.status === 'active' ? publicView(user, { self: true }) : null,
+      user: active ? publicView(user, { self: true }) : null,
+      ...(active ? { actor: actorTag(db, 'u', user.id) } : {}), // 화면이 setActor 에 그대로 넣는 계정 표시 (u<번호>.<데이터 표시>)
       aiMode: agent.mode,
       demoMode: getSetting(db, 'demo_mode'),
       verifyMode: effectiveVerifyMode(db),
