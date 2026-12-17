@@ -1,4 +1,4 @@
-// 마이페이지 — 프로필 수정·사진, '바다가 배운 내 취향'(차트·신호 표), 약속·피드백, 차단·신고
+// 마이페이지 — 프로필 수정·사진, '바다가 배운 내 취향'(차트·신호 표), 약속·피드백, 연결 내역(모의 결제), 차단·신고
 import { api } from '../../common/api.js';
 import { $, $$, esc, toast, fmtDate, confirmDialog } from '../../common/dom.js';
 import { weightBarChart, historyLineChart } from '../charts.js';
@@ -7,6 +7,7 @@ import { KEYWORDS, PASS_REASONS, REPORT_REASONS, SEEKING_LABELS, TRAIT_AXES, VAL
 import { createInFlight, rereadAfterWrite, SAVED_BUT_STALE_MESSAGE } from '../../../../shared/edit-guard.js';
 import { buildPrefBody, buildProfileBody, profileBaseOf, prefBaseOf, prefAgeBounds, prefStateOf, clonePrefState, ageRangeNote, PREF_UNCHANGED_NOTICE, PREF_AFTER_NOTE, IDEAL_NOTE, INTERVIEW_FIRST_NOTE, PREF_SAVED_NOTICE, INTERVIEW_REQUIRED_FALLBACK } from '../../../../shared/pref-form.js';
 import { keepNoteHtml, isAccountChangedError } from '../../../../shared/member-guard.js';
+import { paymentText } from '../../../../shared/connection-view.js';
 import { DISTRICT_LIST } from '../../auth/districts.js';
 import { logout } from '../logout.js';
 
@@ -90,7 +91,12 @@ export async function render(ctx) {
         <div class="mt-3 stack stack-3">${d.appointments.length ? d.appointments.map((a) => `<a class="match-row" style="grid-template-columns:1fr auto" href="/app/matches/${a.match_id}">
           <div><b>${esc(a.partner.nickname)}</b><p>${esc(slotLabel(a.slot_key))} · ${esc(a.venue?.name || '')}</p></div>
           <div class="match-side">${APPT_STATUS[a.status] || ''}${a.status === 'done' ? (a.feedbackGiven ? `<span class="small muted">내 별점 ${'★'.repeat(a.myRating || 0)}</span>` : '<span class="badge badge-soft">피드백 남기기</span>') : ''}</div></a>`).join('')
-          : '<p class="muted small">아직 약속이 없어요. 매칭된 분과 대화방에서 바다에게 약속을 부탁해 보세요.</p>'}</div>
+          : '<p class="muted small">아직 약속이 없어요. 약속은 대화방에서 바다에게 부탁해요.</p>'}</div>
+      </section>
+      <section class="card">
+        <h2 class="card-title">연결 내역</h2>
+        <p class="hint mt-2">모의 결제 — 실제 돈은 나가지 않아요.</p>
+        <div class="mt-3" data-payments><p class="muted small">불러오는 중…</p></div>
       </section>
       <section class="card">
         <h2 class="card-title">계정</h2>
@@ -128,6 +134,22 @@ export async function render(ctx) {
     $$('.chart-box', main).forEach((b) => { b.innerHTML = `<div class="empty" style="height:100%"><p class="empty-desc">${esc(err.message)}</p></div>`; });
   }
   ctx.setCleanup(() => charts.forEach((c) => c.destroy()));
+
+  // 연결 내역 (모의 결제 장부, 최신순): 화면을 그린 뒤 따로 읽는다. 읽지 못하면 이 묶음에만 오류 안내를 둔다 (다른 묶음은 그대로).
+  async function loadPayments() {
+    const box = $('[data-payments]', main);
+    try {
+      const { items } = await api('/api/app/me/payments');
+      if (!ctx.isActive()) return;
+      box.innerHTML = items.length
+        ? `<ul class="list-reset">${items.map((p) => `<li class="pay-row"><span>${fmtDate(p.createdAt)} · ${esc(p.partnerNickname)}</span><span class="small">${esc(paymentText(p))}</span></li>`).join('')}</ul>`
+        : '<p class="muted small">아직 연결 내역이 없어요.</p>';
+    } catch (err) {
+      if (!ctx.isActive() || isAccountChangedError(err)) return; // 화면 전체 잠금 안내만 남긴다
+      box.innerHTML = `<p class="error-text">연결 내역을 불러오지 못했어요. (${esc(err.message)})</p>`;
+    }
+  }
+  loadPayments();
 
   // 프로필
   $('[data-kw]', main).addEventListener('click', (ev) => {

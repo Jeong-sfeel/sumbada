@@ -133,6 +133,13 @@
 .match-row b { font-size: var(--fs-base); }
 .match-row p { font-size: var(--fs-sm); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .match-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+/* 연결 상태 배지 (매칭 목록의 연결 전 줄, 연결된 대화방 머리): 좁은 폭에서 잘리지 않고 줄을 바꾼다 */
+.match-row .conn-state { white-space: normal; overflow: visible; }
+.conn-state .badge { white-space: normal; height: auto; min-height: 26px; padding-top: 3px; padding-bottom: 3px; }
+/* 연결 안내 (연결 전 대화방): 상대 머리 + 요금·남은 시간·단추 */
+.connect-card { max-width: 640px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+.connect-body { display: flex; flex-direction: column; gap: 14px; padding: 22px 24px 26px; }
+.connect-body .btn { align-self: flex-start; }
 .chat-layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; align-items: start; }
 .chat-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .chat-head img { width: 44px; height: 44px; border-radius: 50%; object-fit: cover; background: var(--tint); }
@@ -171,6 +178,8 @@
 .sig-pass { background: var(--tint-2); color: var(--ink-2); }
 .sig-interest { background: var(--accent-soft); color: var(--accent-strong); }
 .sig-feedback { background: var(--bada-soft); color: var(--bada-ink); }
+/* 연결 내역 (모의 결제 장부) 한 줄: 날짜·상대 / 구분. 좁은 폭에서는 둘째 칸이 다음 줄로 */
+.pay-row { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: var(--fs-md); }
 
 /* ---------- 반응형 ---------- */
 @media (max-width: 1180px) {
@@ -210,4 +219,5 @@
   .rec-name h2 { font-size: var(--fs-2xl); }
   .auth-card { padding: 28px 20px; }
   .demo-bar .btn { margin-left: 0; }
+  .connect-body { padding: 18px 16px 20px; }
 }

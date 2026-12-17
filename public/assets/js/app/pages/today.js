@@ -79,7 +79,7 @@ export async function render(ctx) {
   function resultHtml(action, matchId) {
     if (action === 'accept') {
       return matchId
-        ? `<div class="result-card"><span class="emoji">💌</span><h3>매칭됐어요!</h3><p class="muted">서로 마음이 통했어요. 먼저 인사를 건네 보세요.</p><a class="btn btn-primary btn-sm" href="/app/matches/${matchId}">대화하러 가기</a></div>`
+        ? `<div class="result-card"><span class="emoji">💌</span><h3>매칭됐어요!</h3><p class="muted">서로 마음이 통했어요. [매칭·대화]에서 확인해 보세요.</p><a class="btn btn-primary btn-sm" href="/app/matches/${matchId}">매칭 보러 가기</a></div>`
         : '<div class="result-card"><span class="emoji">🌊</span><h3>수락했어요</h3><p class="muted">상대도 수락하면 매칭 알림을 보내 드릴게요. 새 추천이 있으면 내일 소개해요.</p></div>';
     }
     return '<div class="result-card"><span class="emoji">🫧</span><h3>패스했어요</h3><p class="muted">알려 주신 내용은 바다가 배워서 다음 추천에 반영해요.</p></div>';

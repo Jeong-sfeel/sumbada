@@ -10,9 +10,9 @@ test('migrate creates all tables', () => {
     'users', 'verifications', 'user_sessions', 'interview_messages', 'pref_weights', 'learning_events',
     'daily_picks', 'decisions', 'matches', 'messages', 'appointments', 'feedback', 'reports', 'blocks',
     'venues', 'inquiries', 'app_settings', 'admins', 'admin_sessions', 'audit_log', 'content_draft',
-    'content_versions', 'site_state', 'posts', 'post_revisions', 'media', 'demo_queue',
+    'content_versions', 'site_state', 'posts', 'post_revisions', 'media', 'demo_queue', 'connections', 'connection_payments',
   ]) assert.ok(names.includes(t), t);
-  assert.equal(db.prepare('pragma user_version').get().user_version, 1);
+  assert.equal(db.prepare('pragma user_version').get().user_version, 2);
 });
 
 test('tx rolls back on error', () => {

@@ -309,6 +309,53 @@ async function main() {
     for (const a of ['content.save', 'content.request', 'content.approve', 'content.restore', 'backup.download']) expect(actions.has(a), `${a} 없음`);
   });
 
+  // 연결 요금을 켠 흐름 (관리자 흐름 끝에 잇는다. 위 단계들은 요금이 꺼진 채로 돈다). 이 단계들이 마지막이고 임시 폴더는 끝나면 지우므로 설정을 되돌리지 않는다.
+  console.log('\n[연결 요금 흐름]');
+  const v = client();
+  let phone2 = phone;
+  while (phone2 === phone) phone2 = `010${String(randomBytes(2).readUInt16BE(0) % 10000).padStart(4, '0')}4444`;
+  let feeMatchId;
+  let seen;
+  await step('관리자가 연결 요금을 켬 → 홈페이지 응답에 요금 값', async () => {
+    const current = (await owner.json('GET', '/api/admin/settings')).body.settings;
+    const r = await owner.json('PUT', '/api/admin/settings', { connection_fee_enabled: true, base: { connection_fee_enabled: current.connection_fee_enabled } });
+    expect(r.status === 200 && r.body.settings.connection_fee_enabled === true, `요금 켜기 ${r.status} ${JSON.stringify(r.body)}`);
+    const site = await (await fetch(`${base}/api/site`)).json();
+    expect(site.pricing?.amount === 4900, `홈페이지 요금 값 ${JSON.stringify(site.pricing)}`);
+    return `1건 ${site.pricing.amount}원 · 무료 ${site.pricing.freeCount}회 · 기다림 ${site.pricing.waitDays}일 (기본값)`;
+  });
+  await step('새 회원 가입·인터뷰 → 가상 상대와 매칭 → 연결 전 대화 읽기 403', async () => {
+    const code = (await v.json('POST', '/api/auth/request-code', { target: phone2, purpose: 'phone' })).body.demoCode;
+    const tok = (await v.json('POST', '/api/auth/verify-code', { target: phone2, purpose: 'phone', code })).body.token;
+    const s = await v.json('POST', '/api/auth/signup', { phoneToken: tok, realName: '테스터', nickname: '요금러너', gender: 'M', seeking: 'F', birthYear: 2000, district: '수영구', jobType: 'worker', password: `E2eM-${randomBytes(12).toString('hex')}`, busanConfirm: true });
+    expect(s.status === 201, `가입 ${s.status} ${JSON.stringify(s.body)}`);
+    await v.json('GET', '/api/app/interview');
+    const answers = ['외향', '계획형', '감성', '활동파', ['러닝', '카페', '전시'], '광안리에서 러닝해요', '적당히 연락', '활동적인 데이트', '가끔', '비흡연', '±3살', ['거리'], '잘 웃는 사람'];
+    let last;
+    for (const a of answers) last = await v.json('POST', '/api/app/interview', { answer: a });
+    expect((await v.json('POST', '/api/app/interview/accept', { intro: last.body.draft.intro, idealType: last.body.draft.idealType })).status === 200, '초안 저장 실패');
+    // 앞의 회원과 같은 성별·찾는 성별이라 앞의 회원은 후보가 아니다: 오늘의 추천은 가상 프로필이다.
+    const today = (await v.json('GET', '/api/app/today')).body.pick;
+    expect(today?.candidate?.isDemo === true, `오늘의 추천이 가상 프로필이 아님 ${JSON.stringify(today?.candidate?.id)}`);
+    await v.json('POST', '/api/app/today/decide', { decision: 'accept', candidateId: today.candidate.id });
+    const p = await v.json('GET', '/api/app/pulse?since=0');
+    expect(p.body.matches.length === 1, '매칭 없음');
+    feeMatchId = p.body.matches[0].id;
+    const read = await v.json('GET', `/api/app/matches/${feeMatchId}/messages`);
+    expect(read.status === 403 && read.body.error === 'connection_required', `연결 전 대화 읽기 ${read.status} ${JSON.stringify(read.body)}`);
+    seen = (await v.json('GET', `/api/app/matches/${feeMatchId}`)).body.connection; // 화면이 읽어 온 연결 상태 (누르기의 base)
+    expect(seen?.status === 'waiting' && seen.pressed === false && seen.quote?.kind === 'free', `연결 상태 ${JSON.stringify(seen)}`);
+  });
+  await step('연결하기 → 가상 상대와 연결됨 (무료) → 대화 보내기 → 관리자 통계', async () => {
+    const r = await v.json('POST', `/api/app/matches/${feeMatchId}/connect`, { base: { status: seen.status, pressed: seen.pressed, quote: seen.quote } });
+    expect(r.status === 200 && r.body.connection?.status === 'connected' && r.body.connection.payment?.kind === 'free', `연결하기 ${r.status} ${JSON.stringify(r.body)}`);
+    const m = await v.json('POST', `/api/app/matches/${feeMatchId}/messages`, { body: '연결됐어요, 반가워요' });
+    expect(m.status === 200, `연결 뒤 대화 보내기 ${m.status} ${JSON.stringify(m.body)}`);
+    const st = (await owner.json('GET', '/api/admin/stats')).body.connections;
+    expect(st?.connected?.demo >= 1, `통계 ${JSON.stringify(st)}`);
+    return `통계 연결됨 가상 상대 ${st.connected.demo}건 · 무료 체험 ${st.free.trial}건`;
+  });
+
   console.log(`\n결과: ✔ ${passed}  ✘ ${failed}\n`);
 }
 

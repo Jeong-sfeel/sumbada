@@ -8,6 +8,10 @@ export const DEFAULT_SETTINGS = {
   birth_year_min: 1996,
   birth_year_max: 2007,
   verify_mode: 'demo',        // 'demo' | 'admin' | 'sms'(미구현)
+  connection_fee_enabled: false, // 연결 요금 (모의 결제). 켜져 있을 때 생기는 매칭만 두 사람이 [연결하기]를 눌러야 대화방이 열린다
+  connection_fee_amount: 4900,   // 1인 연결 요금 (원)
+  connection_free_count: 1,      // 1인 무료 연결 횟수
+  connection_wait_days: 3,       // 연결을 기다리는 기간 (일, 실제 시간)
 };
 
 const VALIDATORS = {
@@ -17,6 +21,10 @@ const VALIDATORS = {
   birth_year_min: (v) => Number.isInteger(v) && v >= 1950 && v <= 2010,
   birth_year_max: (v) => Number.isInteger(v) && v >= 1950 && v <= 2010,
   verify_mode: (v) => ['demo', 'admin', 'sms'].includes(v),
+  connection_fee_enabled: (v) => typeof v === 'boolean',
+  connection_fee_amount: (v) => Number.isInteger(v) && v >= 0 && v <= 100000,
+  connection_free_count: (v) => Number.isInteger(v) && v >= 0 && v <= 10,
+  connection_wait_days: (v) => Number.isInteger(v) && v >= 1 && v <= 14,
 };
 
 export function getSetting(db, key) {

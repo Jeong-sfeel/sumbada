@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { HttpError } from './lib/http.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const SCHEMA_VERSION = 1;
+// 2: 연결 요금 표 둘(connections·connection_payments). 기존 DB 는 migrate() 가 schema.sql 을 다시 실행해 두 표만 새로 생긴다 (있는 표·줄은 그대로).
+const SCHEMA_VERSION = 2;
 
 export function openDb(path) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });

@@ -1,6 +1,6 @@
-// 설정 — 데모 모드, 데모 상대 수락률, 하루 관심 한도, 가입 출생연도 범위, 인증 방식 (최고관리자, 바로 반영)
+// 설정 — 데모 모드, 데모 상대 수락률, 하루 관심 한도, 가입 출생연도 범위, 인증 방식, 연결 요금 네 칸 (최고관리자, 바로 반영)
 import { api } from '../../common/api.js';
-import { $, $$, esc, toast } from '../../common/dom.js';
+import { $, $$, esc, toast, confirmDialog } from '../../common/dom.js';
 import { ICONS } from '../../common/icons.js';
 import { createInFlight, isConflictError, rereadAfterWrite } from '../../../../shared/edit-guard.js';
 import { pickKeys, describeSettings, changedSettings, reconcileSaved, readSettingsForm } from '../../../../shared/settings-form.js';
@@ -23,6 +23,11 @@ export async function render(ctx) {
         <option value="admin"${s.verify_mode === 'admin' ? ' selected' : ''}>관리자 확인 — [인증 코드 조회]에서 운영자가 전달</option>
         <option value="sms"${s.verify_mode === 'sms' ? ' selected' : ''}>외부 SMS (아직 연결 안 됨)</option></select>
         <p class="fb-help">외부 SMS는 연동 전이라, 고르면 인증번호 요청이 거절돼 가입이 막혀요. 연동 방법은 docs/REFERENCE.md 를 보세요.</p></div>
+      <div class="fb-field"><span class="fb-label">연결 요금 (모의 결제)</span><label class="switch"><input type="checkbox" name="connection_fee_enabled"${s.connection_fee_enabled ? ' checked' : ''}><span></span></label>
+        <p class="fb-help">켜 둔 동안 생긴 매칭은 [연결하기]로 연결돼야 대화방이 열려요. 모의 결제라 실제 돈은 나가지 않아요. 끄면 연결 전인 대화방이 모두 요금 없이 열려요.</p></div>
+      <div class="form-grid"><div class="fb-field"><label for="cfa">연결 요금 금액 (1인, 원)</label><input class="input" id="cfa" type="number" name="connection_fee_amount" min="0" max="100000" step="1" value="${esc(s.connection_fee_amount)}"></div>
+        <div class="fb-field"><label for="cfc">무료 연결 횟수 (회원마다)</label><input class="input" id="cfc" type="number" name="connection_free_count" min="0" max="10" step="1" value="${esc(s.connection_free_count)}"></div></div>
+      <div class="fb-field"><label for="cwd">연결을 기다리는 기간 (일)</label><input class="input input-narrow" id="cwd" type="number" name="connection_wait_days" min="1" max="14" step="1" value="${esc(s.connection_wait_days)}"></div>
       <div class="notice-box"><b>AI 바다 (Claude 연결)</b> — 서버의 <code>.env</code> 파일에 <code>ANTHROPIC_API_KEY</code>를 넣고 다시 시작하면 Claude 모드로 바뀌어요. 키는 이 화면에서 다루지 않아요.</div>
     </div><button class="btn btn-primary btn-sm mt-5" type="submit">${ICONS.check} 저장</button></form>`;
   const form = $('[data-f]', main);
@@ -36,6 +41,10 @@ export async function render(ctx) {
     form.birth_year_min.value = values.birth_year_min;
     form.birth_year_max.value = values.birth_year_max;
     form.verify_mode.value = values.verify_mode;
+    form.connection_fee_enabled.checked = Boolean(values.connection_fee_enabled);
+    form.connection_fee_amount.value = values.connection_fee_amount;
+    form.connection_free_count.value = values.connection_free_count;
+    form.connection_wait_days.value = values.connection_wait_days;
   }
   // 거절된 저장에 적었던 값은 칸이 서버의 지금 값으로 바뀌어도 사라지지 않게 안내에 남긴다 (읽고 복사할 수 있다).
   function showRejected(lines) {
@@ -56,15 +65,24 @@ export async function render(ctx) {
     const { values, missing } = readSettingsForm({
       demo_mode: f.demo_mode.checked, demo_accept_rate: f.demo_accept_rate.value, interest_daily_limit: f.interest_daily_limit.value,
       birth_year_min: f.birth_year_min.value, birth_year_max: f.birth_year_max.value, verify_mode: f.verify_mode.value,
+      connection_fee_enabled: f.connection_fee_enabled.checked, connection_fee_amount: f.connection_fee_amount.value,
+      connection_free_count: f.connection_free_count.value, connection_wait_days: f.connection_wait_days.value,
     });
     if (missing.length) { toast(`값을 적어 주세요: ${missing.join(', ')}`, 'danger', 5000); return; }
     // 내가 바꾼 칸만 보낸다: 고치지 않은 칸을 화면이 읽어 온 옛 값으로 채워 보내면 다른 최고관리자가 그 칸을 바꿨을 때 이유 없이 거절되거나 (서버가 맞추면) 되돌려진다.
     const changed = changedSettings(values, base);
     if (!Object.keys(changed).length) { toast('바뀐 칸이 없어요. 고친 뒤에 저장해 주세요.', 'info'); return; }
+    // 보낼 본문과 기준값(base)은 단추를 누른 이 순간에 잡는다 (아래 확인창이 열려 있는 동안 바뀌지 않는다).
+    const request = { method: 'PUT', body: { ...changed, base: pickKeys(base, Object.keys(changed)) } };
     if (!gate.tryStart()) return;
-    setBusy(true);
     try {
-      const r = await api('/api/admin/settings', { method: 'PUT', body: { ...changed, base: pickKeys(base, Object.keys(changed)) } });
+      // 연결 요금을 끄는 저장은 먼저 묻는다 (서버가 같은 저장에서 연결 전인 대화방을 모두 연다). 확인창은 gate 를 잡은 뒤라 열려 있는 동안 다른 저장이 시작되지 않는다.
+      if (changed.connection_fee_enabled === false) {
+        const ok = await confirmDialog({ title: '연결 요금을 끌까요?', message: '연결 요금을 끄면 기다리는 중이거나 닫힌 매칭의 대화방이 모두 요금 없이 열려요. 다시 켜도 이미 열린 대화방은 열린 채예요.', okLabel: '끄고 저장', danger: true });
+        if (!ok || !ctx.isActive()) return;
+      }
+      setBusy(true);
+      const r = await api('/api/admin/settings', request);
       if (!ctx.isActive()) return;
       // 기준값과 칸을 함께 서버의 지금 값으로 맞춘다 (요청 중에는 칸이 잠겨 있어 잃는 입력이 없다). 칸을 옛 값으로 두면 그 사이 다른 최고관리자가 바꾼 칸이 다음 저장 때 되돌려 저장된다.
       const rec = reconcileSaved(base, Object.keys(changed), r.settings);

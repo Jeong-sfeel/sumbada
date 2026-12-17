@@ -26,7 +26,8 @@ async function load() {
   doc = data.doc;
   let user = null;
   try { user = (await api('/api/auth/me')).user; } catch { /* 비로그인 */ }
-  const view = renderSite(doc, { preview: previewOk ? preview : null, user, page: 'home' });
+  // 요금 안내: /api/site 가 게시본·미리보기 응답 모두에 싣는 pricing (요금이 꺼져 있으면 null → 그리지 않는다)
+  const view = renderSite(doc, { preview: previewOk ? preview : null, user, page: 'home', pricing: data.pricing });
   root.innerHTML = `${view.header}<main id="main">${view.main}</main>${view.footer}${view.float}`;
   document.body.classList.toggle('preview-on', previewOk);
   if (previewOk) applyTheme(doc.settings);

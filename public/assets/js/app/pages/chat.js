@@ -1,4 +1,5 @@
 // 대화 + 약속 조율 — 3초마다 새 메시지 확인, 바다에게 약속 부탁, 확정·만났어요·피드백, 신고·차단
+// 연결 전 (연결 요금): 대화·약속 조율 대신 연결 안내 — [연결하기]·[연결 취소]·[다시 연결하기], 신고·차단
 import { api } from '../../common/api.js';
 import { $, $$, esc, toast, h, openDialog, confirmDialog, fmtDate } from '../../common/dom.js';
 import { ICONS } from '../../common/icons.js';
@@ -7,7 +8,9 @@ import { REPORT_REASONS, FEEDBACK_TAGS } from '../../../../shared/labels.js';
 import { createInFlight, isConflictError, rereadAfterWrite } from '../../../../shared/edit-guard.js';
 import { planAppend, nextLastId, restoreUnsent } from '../../../../shared/chat-merge.js';
 import { keepsEntry, keepNoteHtml, patternChanged, confirmDoneMessage, isAccountChangedError } from '../../../../shared/member-guard.js';
+import { isLocked, connectBase, cancelBase, quoteText, remainingText, connectedLabel, changeNotice, confirmText, confirmOkLabel, guideNote, guideIntro } from '../../../../shared/connection-view.js';
 
+const GUIDE_REREAD_MS = 15000; // 연결을 신청해 기다리는 동안 이 매칭을 다시 읽는 간격 (짧게 돌리지 않는다)
 const DAYS = [['mon', '월'], ['tue', '화'], ['wed', '수'], ['thu', '목'], ['fri', '금'], ['sat', '토'], ['sun', '일']];
 const SLOTS = [['lunch', '점심'], ['afternoon', '오후'], ['evening', '저녁']];
 const AVAIL_CHANGED_MESSAGE = '그 사이 다른 창에서 가능 시간이 바뀌었어요.';
@@ -19,6 +22,10 @@ export async function render(ctx) {
   const data = await api(`/api/app/matches/${matchId}`);
   if (!ctx.isActive()) return;
   const partner = data.partner;
+  // conn: 서버가 준 '나에게 보이는 연결 상태' (null = 연결 줄이 없는 열린 대화방). 연결 전이면 대화·약속 조율 대신 연결 안내만 그리고,
+  // 메시지 읽기(3초)·보내기·약속 조율을 시작하지 않는다. 연결되면 이 화면을 다시 불러 대화방을 그린다.
+  let conn = data.connection;
+  const locked = isLocked(conn);
   let appt = data.appointment;
   // savedPattern: 서버에서 읽어 온 내 가능 시간 (저장할 때 base 로 그대로 보낸다). pattern: 격자에서 고치는 중인 시간표.
   let savedPattern = data.myPattern || {};
@@ -33,14 +40,25 @@ export async function render(ctx) {
   let planStale = false; // 약속을 다시 읽지 못해 패널이 옛 상태일 수 있다 → 잠근다
   let availNoteMsg = null; // 가능 시간 저장이 409 availability_changed 로 거절됐다: 고르던 격자를 서버 값으로 덮지 않고 잠가 둔 채 안내한다 (null 이면 없음)
   let feedbackKept = false; // 피드백이 409·404 로 거절됐다: 적던 한 줄을 지우지 않으려고 그 폼을 잠가 두고 다시 그리지 않는다
+  const connectGate = createInFlight(); // [연결하기]·[연결 취소]는 한 번에 하나 (확인창이 떠 있는 동안도)
+  const guideGate = createInFlight(); // 기다리는 동안의 다시 읽기가 겹치지 않게
+  let connectSeq = 0; // 연결하기·취소를 시작하거나 안내를 새 상태로 그릴 때마다 올린다: 그 사이에 보낸 다시 읽기의 늦은 응답으로 다시 그리지 않게
+  let connectNote = null; // 연결하기·취소가 409 로 거절된 뒤 무엇이 바뀌었는지 (연결 안내 안에 남긴다. null 이면 없음)
 
-  main.innerHTML = `<div class="page-head"><div><a class="link-btn" href="/app/matches">← 매칭 목록</a><h1 class="mt-2">${esc(partner.nickname)}님과의 대화</h1></div></div>
+  // 머리 (상대 프로필, 신고·차단): 대화방과 연결 안내가 같이 쓴다. 연결된 대화방이면 연결 표시를 붙인다 (연결 줄이 없는 열린 대화방은 표시 없음).
+  const connected = connectedLabel(conn);
+  const headHtml = `<div class="chat-head"><img src="${avatarOf(partner)}" alt=""><div class="min-w-0"><b>${esc(partner.nickname)}</b> ${badges(partner)}<div class="small muted">${personMeta(partner)}</div>${connected ? `<div class="conn-state mt-1"><span class="badge badge-line">${esc(connected)}</span></div>` : ''}</div>
+            <div class="menu"><button class="btn btn-ghost btn-xs" type="button" data-report title="신고">${ICONS.flag}<span class="sr-only">신고</span></button><button class="btn btn-ghost btn-xs" type="button" data-block title="차단">${ICONS.ban}<span class="sr-only">차단</span></button></div></div>`;
+  const pageHead = `<div class="page-head"><div><a class="link-btn" href="/app/matches">← 매칭 목록</a><h1 class="mt-2">${esc(partner.nickname)}님과의 대화</h1></div></div>`;
+  main.innerHTML = locked
+    ? `${pageHead}
+    <section class="connect-card">${headHtml}<div class="connect-body" data-guide></div></section>`
+    : `${pageHead}
     <div class="mobile-switch tabs" role="tablist"><button class="tab" type="button" role="tab" aria-selected="true" data-view="chat">대화</button><button class="tab" type="button" role="tab" aria-selected="false" data-view="plan">약속 조율</button></div>
     <div class="chat-layout" data-layout data-view="chat">
       <section class="chat-col">
         <div class="chat-card">
-          <div class="chat-head"><img src="${avatarOf(partner)}" alt=""><div class="min-w-0"><b>${esc(partner.nickname)}</b> ${badges(partner)}<div class="small muted">${personMeta(partner)}</div></div>
-            <div class="menu"><button class="btn btn-ghost btn-xs" type="button" data-report title="신고">${ICONS.flag}<span class="sr-only">신고</span></button><button class="btn btn-ghost btn-xs" type="button" data-block title="차단">${ICONS.ban}<span class="sr-only">차단</span></button></div></div>
+          ${headHtml}
           <div class="chat-log" data-log aria-live="polite"></div>
           <div class="chat-input"><form data-send><label class="sr-only" for="msg">메시지</label><input id="msg" maxlength="500" placeholder="메시지를 입력하세요" title="전화번호·링크 형식은 바다가 가려요" autocomplete="off"><button class="btn btn-primary btn-sm" type="submit" aria-label="보내기">${ICONS.send}</button></form></div>
         </div>
@@ -71,6 +89,58 @@ export async function render(ctx) {
   function applyRead(items) {
     appendMessages(items);
     lastId = nextLastId(lastId, items);
+  }
+
+  // ---------------- 연결 안내 (연결 전)
+  // 요금·남은 시간은 응답의 값을 그린다. 화면은 상대가 눌렀는지 모른다 (상대의 누름은 응답에 없다).
+  function guideHtml() {
+    const c = conn;
+    const lead = c.status === 'expired'
+      ? '<div class="notice-box notice-box-warn">닫힌 매칭이에요. 요금은 나가지 않았어요.</div>'
+      : c.pressed ? '<div class="notice-box notice-box-accent">연결을 신청했어요.</div>' : '';
+    const action = c.status === 'expired'
+      ? '<button class="btn btn-primary" type="button" data-connect>다시 연결하기</button>'
+      : c.pressed ? '<button class="btn btn-ghost" type="button" data-cancel-connect>연결 취소</button>' : '<button class="btn btn-primary" type="button" data-connect>연결하기</button>';
+    return `${connectNote ? `<div class="notice-box notice-box-warn" role="alert">${esc(connectNote)}</div>` : ''}
+      <h2 class="card-title">${esc(partner.nickname)}님과 매칭됐어요</h2>
+      <p>${esc(guideIntro(c))} 대화, 바다의 약속 조율, 만남 뒤 피드백이 모두 포함돼요.</p>
+      ${lead}
+      <dl class="info-list m-0"><dt class="muted">연결 요금</dt><dd class="m-0">${esc(quoteText(c.quote))}</dd>${c.status === 'waiting' ? `<dt class="muted">연결 기간</dt><dd class="m-0" data-remaining>${esc(remainingText(c.deadlineAt, Date.now()))}</dd>` : ''}</dl>
+      <p class="small muted">${esc(guideNote(c))}<br>모의 결제 — 실제 돈은 나가지 않아요.</p>
+      ${action}`;
+  }
+  function drawGuide() {
+    $('[data-guide]', main).innerHTML = guideHtml();
+    lockGuide();
+  }
+  // 요청 중에는 (확인창이 떠 있는 동안도) 연결 단추를 잠근다. 신고·차단 단추는 따로 잠근다.
+  function lockGuide() {
+    $$('[data-connect], [data-cancel-connect]', main).forEach((b) => { b.disabled = connectGate.busy; });
+  }
+  // 이 화면을 서버에서 다시 불러 그린다 (연결됐거나, 연결 줄이 없거나, 서버가 정지·차단으로 거절했을 때).
+  const reloadRoom = () => ctx.navigate(`/app/matches/${matchId}`, { replace: true });
+  // 서버가 준 지금 상태로 그린다: 대화방을 열 수 있으면 화면을 다시 불러오고, 아직 잠겨 있으면 연결 안내를 다시 그린다 (note = 안내 안에 남길 문장).
+  function showConnection(next, note = null) {
+    connectSeq += 1;
+    if (!isLocked(next)) { reloadRoom(); return; }
+    conn = next;
+    connectNote = note;
+    drawGuide();
+  }
+  // [연결하기]·[연결 취소]가 거절됐을 때 (계정 잠금은 부른 쪽에서 먼저 걸렀다).
+  // 409 connection_changed: 본문의 지금 상태로 다시 그리고 무엇이 바뀌었는지 알린다 (바뀐 금액으로 다시 누르지 않는다). 본문의 connection 이 null 이거나 연결됐으면 알리고 화면을 다시 불러온다.
+  // 403 (정지·차단)·404: 서버 문장을 알리고 화면을 서버의 지금 상태로 다시 불러온다. 그 밖 (연결 문제 등): 알리기만 하고 안내는 그대로 둔다.
+  function connectRefused(err, base) {
+    if (err.code === 'connection_changed') {
+      const after = err.body?.connection ?? null;
+      const note = changeNotice(base, after);
+      if (isLocked(after)) { showConnection(after, note); return; }
+      toast(note, 'info', 6000);
+      reloadRoom();
+      return;
+    }
+    toast(err.message, 'danger');
+    if (err.status === 403 || err.status === 404) reloadRoom();
   }
 
   // ---------------- 약속 패널
@@ -188,7 +258,7 @@ export async function render(ctx) {
   }
 
   // ---------------- 이벤트
-  $('[data-send]', main).addEventListener('submit', async (ev) => {
+  if (!locked) $('[data-send]', main).addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const input = $('#msg', main);
     const body = input.value.trim();
@@ -337,6 +407,44 @@ export async function render(ctx) {
     }
     const tag = t.closest('[data-tag]');
     if (tag) { const on = tag.getAttribute('aria-pressed') !== 'true'; tag.setAttribute('aria-pressed', String(on)); tag.classList.toggle('is-on', on); }
+    if (t.closest('[data-connect]')) {
+      if (!connectGate.tryStart()) return;
+      connectSeq += 1;
+      const base = connectBase(conn); // 누른 순간의 상태와 견적을 잡는다 (확인창 뒤에 읽지 않는다). 이 값을 그대로 보내고, 거절되면 이 값과 견준다
+      const trial = conn.trial === true; // 상대가 가상 프로필인지도 누른 순간의 값으로 (가상 프로필이면 누르는 순간 연결된다)
+      const again = base.status === 'expired';
+      lockGuide();
+      try {
+        const ok = await confirmDialog({
+          title: again ? '다시 연결하기' : '연결하기',
+          message: confirmText(base.quote, trial),
+          okLabel: confirmOkLabel(trial),
+        });
+        if (!ok || !ctx.isActive()) return;
+        const r = await api(`/api/app/matches/${matchId}/connect`, { method: 'POST', body: { base } });
+        if (!ctx.isActive()) return;
+        showConnection(r.connection); // 연결됐으면 화면을 다시 불러 대화방을 그린다. 아직 기다리면 '연결을 신청했어요' 안내로
+      } catch (err) {
+        if (!ctx.isActive() || isAccountChangedError(err)) return; // 화면 전체 잠금 안내만 남긴다
+        connectRefused(err, base);
+      } finally { connectGate.end(); if (ctx.isActive()) lockGuide(); }
+    }
+    if (t.closest('[data-cancel-connect]')) {
+      if (!connectGate.tryStart()) return;
+      connectSeq += 1;
+      const base = cancelBase(conn); // 누른 순간의 상태를 잡는다 (확인창 뒤에 읽지 않는다)
+      lockGuide();
+      try {
+        const ok = await confirmDialog({ title: '연결 신청을 취소할까요?', okLabel: '신청 취소' });
+        if (!ok || !ctx.isActive()) return;
+        const r = await api(`/api/app/matches/${matchId}/connect`, { method: 'DELETE', body: { base } });
+        if (!ctx.isActive()) return;
+        showConnection(r.connection);
+      } catch (err) {
+        if (!ctx.isActive() || isAccountChangedError(err)) return; // 화면 전체 잠금 안내만 남긴다
+        connectRefused(err, base);
+      } finally { connectGate.end(); if (ctx.isActive()) lockGuide(); }
+    }
     if (t.closest('[data-report]')) report();
     if (t.closest('[data-block]')) {
       if (!blockGate.tryStart()) return;
@@ -421,6 +529,28 @@ export async function render(ctx) {
     dlg.addEventListener('close', () => dlg.remove());
     document.body.appendChild(dlg);
     openDialog(dlg);
+  }
+
+  // ---------------- 연결 전: 연결 안내만 그리고 돌아간다 (메시지 읽기(3초)·보내기·약속 조율을 시작하지 않는다)
+  if (locked) {
+    drawGuide();
+    // 연결을 신청해 기다리는 동안 (waiting + 내가 누름) 15초마다 이 매칭을 다시 읽는다: 상대가 눌러 연결됐으면 화면을 다시 불러 대화방을 그리고, 닫혔으면 안내를 다시 그린다.
+    // 연결하기·취소 중이거나 창(확인창·신고 창)이 떠 있으면 건너뛴다. 다른 상태(안 누름·닫힘)에서는 읽지 않는다. 화면을 떠나면 멈춘다.
+    const guideTimer = setInterval(async () => {
+      if (!(conn.status === 'waiting' && conn.pressed) || connectGate.busy || document.querySelector('dialog[open]') || !guideGate.tryStart()) return;
+      try {
+        const seq = connectSeq;
+        const r = await api(`/api/app/matches/${matchId}`);
+        if (!ctx.isActive() || seq !== connectSeq || connectGate.busy || document.querySelector('dialog[open]')) return;
+        if (JSON.stringify(r.connection) !== JSON.stringify(conn)) showConnection(r.connection);
+        else { const left = $('[data-remaining]', main); if (left) left.textContent = remainingText(conn.deadlineAt, Date.now()); }
+      } catch (err) {
+        if (!ctx.isActive() || isAccountChangedError(err)) { clearInterval(guideTimer); return; } // 화면 전체 잠금 안내만 남긴다
+        if (err.status === 403 || err.status === 404) { clearInterval(guideTimer); toast(err.message, 'danger'); }
+      } finally { guideGate.end(); }
+    }, GUIDE_REREAD_MS);
+    ctx.setCleanup(() => clearInterval(guideTimer));
+    return;
   }
 
   // ---------------- 시작 + 3초 폴링

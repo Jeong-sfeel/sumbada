@@ -120,8 +120,15 @@ test('[12차-e] the purge after a restore runs inside the restore transaction: w
 test('[소스 확인][12차-e] restoreBackup calls the purge between BEGIN and COMMIT and has no catch line that logs the purge failure', async () => {
   const { readFileSync } = await import('node:fs');
   const src = readFileSync(new URL('../server/services/backup.js', import.meta.url), 'utf8');
-  const body = src.slice(src.indexOf('export function restoreBackup'), src.indexOf('export function autoBackup'));
+  const start = src.indexOf('export function restoreBackup');
+  const end = src.indexOf('export function autoBackup');
+  assert.ok(start >= 0 && end > start, 'restoreBackup and the function after it are found');
+  const body = src.slice(start, end);
+  const begin = body.indexOf("db.exec('BEGIN')");
   const purge = body.indexOf('purgeOldInquiries(db, now)');
-  assert.ok(purge > body.indexOf("db.exec('BEGIN')") && purge < body.indexOf("db.exec('COMMIT')"));
+  const commit = body.indexOf("db.exec('COMMIT')");
+  // 셋 다 찾은 뒤에만 순서를 비교한다 (찾지 못한 -1 이 비교를 참으로 만들지 않게)
+  assert.ok(begin >= 0 && purge >= 0 && commit >= 0, `BEGIN ${begin}, purge ${purge}, COMMIT ${commit}`);
+  assert.ok(begin < purge && purge < commit);
   assert.ok(!/catch[^\n]*문의 정리 실패/.test(body));
 });

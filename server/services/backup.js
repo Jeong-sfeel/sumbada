@@ -1,6 +1,6 @@
 // 백업·복원
 // - 관리자 계정·세션·인증번호는 JSON 백업에는 넣지 않습니다. DB 스냅샷(.db)은 DB 전체 복사라 모두 들어 있습니다.
-// - 복원 직전에는 항상 현재 상태를 backups/ 에 자동 저장합니다.
+// - 복원할 때는 DB 를 건드리기 전의 검사를 지난 뒤 현재 상태를 backups/ 에 자동 저장합니다 (그 뒤에 되돌리기가 멈춰도 그 파일은 남습니다).
 import { readdirSync, readFileSync, writeFileSync, statSync, unlinkSync, mkdirSync, existsSync, renameSync } from 'node:fs';
 import { join, basename, dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -13,11 +13,17 @@ import { purgeOldInquiries } from './inquiries.js';
 import { effectiveVerifyMode, deletePendingVerifications, clearPendingPlainCodes } from './verification.js';
 import { DEFAULT_SETTINGS, validateSettingsPatch } from './settings.js';
 import { VENUE_SAME_KEYS } from './places.js';
+import { enforceFeeOffRule } from './connections.js';
 
 export const CONTENT_TABLES = ['content_draft', 'content_versions', 'site_state', 'venues', 'app_settings', 'media', 'posts', 'post_revisions'];
 // 부모 → 자식 순서 (넣을 때 이 순서, 지울 때 반대 순서)
 export const MEMBER_TABLES = ['users', 'pref_weights', 'interview_messages', 'learning_events', 'decisions', 'daily_picks', 'matches', 'messages',
   'appointments', 'feedback', 'reports', 'blocks', 'inquiries', 'demo_queue'];
+// 연결 요금 표 둘: 회원 쪽 표지만 위 '모두 있거나 하나도 없거나' 검사에는 넣지 않는다 (이 표가 생기기 전에 만든 회원 백업도 되돌릴 수 있게).
+// 회원 표와 함께만, 둘이 함께만 받는다. 회원 표를 되돌릴 때는 백업에 있든 없든 먼저 비운다.
+export const OPTIONAL_MEMBER_TABLES = ['connections', 'connection_payments'];
+// 회원 표를 넣는 순서: 연결 표 둘은 matches 바로 뒤
+const MEMBER_ORDER = [...MEMBER_TABLES.slice(0, MEMBER_TABLES.indexOf('matches') + 1), ...OPTIONAL_MEMBER_TABLES, ...MEMBER_TABLES.slice(MEMBER_TABLES.indexOf('matches') + 1)];
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 
 function stamp(now) {
@@ -68,7 +74,7 @@ function imageRefs(db, includeMembers) {
 }
 
 export function buildBackup(db, { includeMembers = false, uploadsDir }, now = Date.now()) {
-  const names = includeMembers ? [...CONTENT_TABLES, ...MEMBER_TABLES] : CONTENT_TABLES;
+  const names = includeMembers ? [...CONTENT_TABLES, ...MEMBER_ORDER] : CONTENT_TABLES;
   // 표를 읽은 뒤 이미지 폴더를 읽는 사이에 다른 연결이 사진을 바꾸거나 이미지를 지우면, 표는 옛 파일을 가리키는데 파일은 새것만 남는다.
   // 그래서 파일을 다 읽은 뒤 표가 가리키는 값을 다시 읽어 보고, 달라졌으면 처음부터 다시 만든다 (최대 BUILD_ATTEMPTS 번).
   for (let attempt = 1; attempt <= BUILD_ATTEMPTS; attempt++) {
@@ -126,7 +132,7 @@ function columnsOf(db, table) {
 }
 
 export { VENUE_SAME_KEYS };
-const TABLE_LABELS = { appointments: '약속', venues: '장소', matches: '매칭', users: '회원', messages: '대화', feedback: '후기', posts: '게시글', post_revisions: '게시글 수정 기록', pref_weights: '취향 학습', interview_messages: '인터뷰 대화', learning_events: '학습 기록', decisions: '결정', daily_picks: '오늘의 추천' };
+const TABLE_LABELS = { appointments: '약속', venues: '장소', matches: '매칭', users: '회원', messages: '대화', feedback: '후기', posts: '게시글', post_revisions: '게시글 수정 기록', pref_weights: '취향 학습', interview_messages: '인터뷰 대화', learning_events: '학습 기록', decisions: '결정', daily_picks: '오늘의 추천', connections: '연결', connection_payments: '연결 결제' };
 
 function brokenLinkMessage(rows) {
   const { table, parent } = rows[0];
@@ -241,6 +247,69 @@ function leftoverNote(paths) {
 }
 
 const BROKEN_SETTINGS_MESSAGE = '설정 값이 깨진 백업이라 되돌리지 않았어요.';
+const BROKEN_TABLE_MESSAGE = '표 내용이 깨진 백업이라 되돌리지 않았어요.';
+const KNOWN_TABLES = [...CONTENT_TABLES, ...MEMBER_TABLES, ...OPTIONAL_MEMBER_TABLES];
+const BROKEN_CONNECTION_MESSAGE = '연결 기록이 어긋난 백업이라 되돌리지 않았어요.';
+const UNREADABLE_ROW_MESSAGE = '읽을 수 없는 행이 든 백업이라 되돌리지 않았어요.';
+
+/**
+ * 회원 표를 되돌린 뒤 확정 전에 연결 줄·장부 줄을 본다. 아래에 맞지 않으면 400.
+ * ⓪ 회원의 is_demo 는 정수 0 또는 1 이다 (아니면 '표 내용이 깨진' 문장). 이 검사의 SQL 은 is_demo = 0 을 실제 회원으로 보고 앱은 Boolean(is_demo) 로 본다.
+ *    빈 글자 '' 처럼 둘이 갈리는 값이 남으면, 그 회원이 연결될 때 쓰는 장부가 이 검사의 계산과 달라진다.
+ * ① 장부는 연결 줄에서 계산한 것과 정확히 같다 (id·created_at 은 견주지 않는다): connected 이고 두 누름이 다 있는 줄마다, 가상 프로필이 아닌 쪽마다
+ *    한 줄 = (그 매칭, 그 회원, 그 쪽 견적의 종류·금액, 상대가 가상 프로필이면 trial 1 아니면 0, mock 1). 앱에서 장부를 쓰는 길은 pressConnect 하나이고
+ *    두 누름이 다 모이는 순간 이렇게 쓴다. 요금을 꺼서 연 줄은 누름이 많아야 한쪽이라 계산한 장부가 없다. 장부가 어긋나면 무료 횟수가 틀리게 세지고
+ *    (quoteFor 는 장부의 free 줄을 센다), 연결 전 줄의 장부는 연결되는 순간 UNIQUE(match_id, user_id) 에 걸려 대화방이 열리지 않는다.
+ * ② 견적 금액이 있으면 0 이상의 정수이고, 종류가 free 면 0 이다 (장부의 금액은 ① 로 견적과 같으므로 따로 보지 않는다).
+ * ③ waiting 줄에서 누른 쪽의 견적 (종류·금액) 이 비어 있지 않다 (비어 있으면 상대가 누를 때 장부를 쓰다 실패해 연결되지 않는다).
+ * ④ connected 가 아닌 줄 (waiting·expired) 에 두 누름이 다 있지 않다 (앱은 두 누름이 모이는 순간 연결한다. 그런 줄은 요금을 끄면 장부 없이 연결되어 ① 에 어긋난다).
+ * ⑤ 연결 줄의 수 열: 누름 수 (a_press_seq·b_press_seq) 는 0 이상의 정수, round 는 1 이상의 정수, deadline_at·created_at 은 정수,
+ *    a_pressed_at·b_pressed_at·connected_at 은 비었거나 정수다 (예: 마감이 글자면 그 줄은 마감되지 않는다). 읽지 못할 만큼 큰 값은 checkReadable 이 거절한다.
+ * 앞의 외래 키 검사를 지난 뒤에 부르므로 연결 줄의 매칭과 매칭의 두 회원은 있다. 요금 끄기 규칙 앞과 뒤에 한 번씩 부른다.
+ */
+function checkRestoredConnections(db) {
+  const demoBroken = db.prepare("select exists (select 1 from users where typeof(is_demo) != 'integer' or is_demo not in (0, 1)) as bad").get().bad;
+  if (demoBroken) throw new HttpError(400, 'invalid_backup', BROKEN_TABLE_MESSAGE);
+  const bad = db.prepare(`with pairs as (
+      select c.*, m.user_a, m.user_b, ua.is_demo as a_demo, ub.is_demo as b_demo
+      from connections c join matches m on m.id = c.match_id join users ua on ua.id = m.user_a join users ub on ub.id = m.user_b
+      where c.status = 'connected' and c.a_pressed_at is not null and c.b_pressed_at is not null
+    ), expected as (
+      select match_id, user_a as user_id, a_quote_kind as kind, a_quote_amount as amount, case when b_demo = 0 then 0 else 1 end as trial, 1 as mock from pairs where a_demo = 0
+      union all
+      select match_id, user_b, b_quote_kind, b_quote_amount, case when a_demo = 0 then 0 else 1 end, 1 from pairs where b_demo = 0
+    ), actual as (
+      select match_id, user_id, kind, amount, trial, mock from connection_payments
+    )
+    select exists (select * from expected except select * from actual)
+      or exists (select * from actual except select * from expected)
+      or exists (select 1 from connections where
+        (a_quote_amount is not null and (typeof(a_quote_amount) != 'integer' or a_quote_amount < 0 or (a_quote_kind = 'free' and a_quote_amount != 0)))
+        or (b_quote_amount is not null and (typeof(b_quote_amount) != 'integer' or b_quote_amount < 0 or (b_quote_kind = 'free' and b_quote_amount != 0)))
+        or (status = 'waiting' and ((a_pressed_at is not null and (a_quote_kind is null or a_quote_amount is null))
+          or (b_pressed_at is not null and (b_quote_kind is null or b_quote_amount is null))))
+        or (status != 'connected' and a_pressed_at is not null and b_pressed_at is not null)
+        or typeof(a_press_seq) != 'integer' or a_press_seq < 0 or typeof(b_press_seq) != 'integer' or b_press_seq < 0
+        or typeof(round) != 'integer' or round < 1 or typeof(deadline_at) != 'integer' or typeof(created_at) != 'integer'
+        or (a_pressed_at is not null and typeof(a_pressed_at) != 'integer') or (b_pressed_at is not null and typeof(b_pressed_at) != 'integer')
+        or (connected_at is not null and typeof(connected_at) != 'integer')) as bad`).get().bad;
+  if (bad) throw new HttpError(400, 'invalid_backup', BROKEN_CONNECTION_MESSAGE);
+}
+
+/**
+ * 되돌려 넣은 표를 확정 전에 끝까지 한 번 읽는다. node:sqlite 는 2^53 - 1 보다 큰 정수 (음수는 -(2^53 - 1) 보다 작은 정수) 를 읽지 못하고
+ * ERR_OUT_OF_RANGE 를 던진다. 그런 값이 확정되면 그 줄을 읽는 화면과 그 뒤의 백업 만들기 (되돌리기 직전 백업 포함) 가 실패하므로, 400 으로 되돌린다.
+ */
+function checkReadable(db, tables) {
+  for (const t of tables) {
+    try {
+      for (const _row of db.prepare(`select * from ${t}`).iterate()) { /* 읽기만 한다 */ }
+    } catch (err) {
+      if (err?.code === 'ERR_OUT_OF_RANGE') throw new HttpError(400, 'invalid_backup', UNREADABLE_ROW_MESSAGE);
+      throw err;
+    }
+  }
+}
 
 /** 되돌려 넣은 설정(app_settings)을 확정 전에 검사합니다. 아는 키의 값이 JSON 으로 읽히지 않거나 설정 검사에 걸리면 400 (모르는 키는 보지 않는다). */
 function checkRestoredSettings(db) {
@@ -253,16 +322,23 @@ function checkRestoredSettings(db) {
 }
 
 export function restoreBackup(db, backup, { uploadsDir, backupsDir, io, pickMarker }, now = Date.now()) {
-  if (!backup || backup.format !== 'sumbada-backup' || backup.version !== 1 || typeof backup.tables !== 'object') {
+  if (!backup || backup.format !== 'sumbada-backup' || backup.version !== 1 || typeof backup.tables !== 'object' || backup.tables === null) {
     throw new HttpError(400, 'invalid_backup', '썸바다 백업 파일이 아니에요.');
   }
-  const order = [...CONTENT_TABLES, ...MEMBER_TABLES].filter((t) => Array.isArray(backup.tables[t]));
+  // 아는 표의 자기 속성 (Object.hasOwn) 만 한 번 뽑아, 이 뒤로는 이것만 읽는다. 열쇠가 없는 것만 '없는 표'다.
+  // 열쇠가 있는데 값이 목록이 아니면 거절한다 (null 을 '없음'으로 보면 회원 표나 연결 표를 비우고 아무것도 넣지 않게 된다).
+  const tables = Object.fromEntries(KNOWN_TABLES.filter((t) => Object.hasOwn(backup.tables, t)).map((t) => [t, backup.tables[t]]));
+  if (Object.values(tables).some((v) => !Array.isArray(v))) throw new HttpError(400, 'invalid_backup', BROKEN_TABLE_MESSAGE);
+  const order = [...CONTENT_TABLES, ...MEMBER_ORDER].filter((t) => Array.isArray(tables[t]));
   if (!order.length) throw new HttpError(400, 'invalid_backup', '복원할 내용이 없어요.');
   // buildBackup 은 콘텐츠 표를 늘 모두 넣고, 회원 표는 모두 넣거나 하나도 넣지 않는다. 일부만 든 파일은 연결이 어긋나므로 아무것도 바꾸지 않고 돌려보낸다.
-  if (CONTENT_TABLES.some((t) => !Array.isArray(backup.tables[t]))) throw new HttpError(400, 'invalid_backup', '홈페이지·콘텐츠 정보가 일부만 든 백업이라 되돌리지 않았어요.');
-  const memberCount = MEMBER_TABLES.filter((t) => Array.isArray(backup.tables[t])).length;
+  if (CONTENT_TABLES.some((t) => !Array.isArray(tables[t]))) throw new HttpError(400, 'invalid_backup', '홈페이지·콘텐츠 정보가 일부만 든 백업이라 되돌리지 않았어요.');
+  const memberCount = MEMBER_TABLES.filter((t) => Array.isArray(tables[t])).length;
   if (memberCount > 0 && memberCount < MEMBER_TABLES.length) throw new HttpError(400, 'invalid_backup', '회원 정보가 일부만 든 백업이라 되돌리지 않았어요.');
-  checkRestoredImageNames(backup.tables); // 이미지 이름·경로가 앱이 쓰는 모양인지 (DB 를 건드리기 전)
+  // 연결 표는 회원 표와 함께, 둘이 함께만 받는다 (하나만 있거나 회원 표 없이 있으면 지금 매칭 번호에 다른 쌍의 줄이 붙을 수 있다).
+  const optionalCount = OPTIONAL_MEMBER_TABLES.filter((t) => Array.isArray(tables[t])).length;
+  if (optionalCount > 0 && (memberCount === 0 || optionalCount < OPTIONAL_MEMBER_TABLES.length)) throw new HttpError(400, 'invalid_backup', '회원 정보가 일부만 든 백업이라 되돌리지 않았어요.');
+  checkRestoredImageNames(tables); // 이미지 이름·경로가 앱이 쓰는 모양인지 (DB 를 건드리기 전)
   checkRestoredImageValues(backup.files); // DB 를 건드리기 전에 이미지 값부터 확인한다 (되돌리기 직전 백업도 만들지 않는다)
   const preRestoreReport = {};
   const preRestoreFile = autoBackup(db, backupsDir, now, Infinity, uploadsDir, 'pre-restore', preRestoreReport);
@@ -274,6 +350,7 @@ export function restoreBackup(db, backup, { uploadsDir, backupsDir, io, pickMark
   let modeChanged = false;
   let createdFiles = [];
   let leftoverTemps = []; // 지우지 못한 임시 파일 (확정이 실패하면 오류 안내에 이름을 붙인다)
+  let opened = 0; // 되돌린 설정에서 연결 요금이 꺼져 있어 연 연결 줄 수
   db.exec('PRAGMA foreign_keys = OFF');
   try {
     db.exec('BEGIN');
@@ -283,13 +360,15 @@ export function restoreBackup(db, backup, { uploadsDir, backupsDir, io, pickMark
       const markerBefore = readDataMarker(db);
       const pinnedVenues = order.includes('users') ? [] : db.prepare(`select distinct v.id, ${VENUE_SAME_KEYS.map((k) => `v.${k}`).join(', ')}
         from venues v join appointments a on a.venue_id = v.id`).all();
-      for (const t of [...order].reverse()) db.prepare(`delete from ${t}`).run();
+      // 회원 표를 되돌리면 연결 표 둘도 비운다 (백업에 없어도: 옛 백업의 매칭 번호에 지금 다른 쌍의 줄이 붙지 않게). 비운 뒤 백업에 있으면 넣는다.
+      const cleared = [...CONTENT_TABLES, ...MEMBER_ORDER].filter((t) => order.includes(t) || (order.includes('users') && OPTIONAL_MEMBER_TABLES.includes(t)));
+      for (const t of [...cleared].reverse()) db.prepare(`delete from ${t}`).run();
       for (const t of order) {
         const cols = columnsOf(db, t);
-        for (const row of backup.tables[t]) {
+        for (const row of tables[t]) {
           // 객체가 아니거나 아는 열이 하나도 없는 행은 건너뛰지 않고 되돌리기를 멈춘다 (아는 열과 모르는 열이 섞인 행은 아는 열만 넣는다).
           const keys = row && typeof row === 'object' && !Array.isArray(row) ? Object.keys(row).filter((k) => cols.has(k)) : [];
-          if (!keys.length) throw new HttpError(400, 'invalid_backup', '읽을 수 없는 행이 든 백업이라 되돌리지 않았어요.');
+          if (!keys.length) throw new HttpError(400, 'invalid_backup', UNREADABLE_ROW_MESSAGE);
           db.prepare(`insert into ${t}(${keys.join(',')}) values (${keys.map(() => '?').join(',')})`).run(...keys.map((k) => row[k]));
         }
       }
@@ -311,6 +390,8 @@ export function restoreBackup(db, backup, { uploadsDir, backupsDir, io, pickMark
       // 외래 키 검사는 위에서 껐으니, 확정하기 직전에 연결이 끊긴 곳이 없는지 확인합니다 (예: 회원 없는 백업으로 장소만 바뀌어 지금 약속의 장소가 사라지는 경우).
       const broken = db.prepare('PRAGMA foreign_key_check').all();
       if (broken.length) throw new HttpError(400, 'invalid_backup', brokenLinkMessage(broken));
+      // 회원 표를 되돌렸으면 연결 줄·장부 줄도 백업의 것이다 (비우고 넣었다). 앱이 쓰지 않는 모양이 있으면 확정하지 않는다 (요금 끄기 규칙 뒤에 한 번 더 본다).
+      if (order.includes('users')) checkRestoredConnections(db);
       // 번호가 이어져도 그 번호의 장소가 다른 곳이면 지금 약속이 엉뚱한 곳을 가리키게 된다.
       for (const v of pinnedVenues) {
         const after = db.prepare('select * from venues where id=?').get(v.id);
@@ -323,6 +404,13 @@ export function restoreBackup(db, backup, { uploadsDir, backupsDir, io, pickMark
       if (modeChanged) deletePendingVerifications(db);
       // 회원 포함 백업을 되돌리면 이미 지운 오래된 문의가 다시 들어올 수 있다. 같은 거래 안에서 바로 정리한다 (실패하면 되돌리기 전체가 취소된다. 로그만 남기고 성공으로 알리지 않는다).
       if (order.includes('inquiries')) purgeOldInquiries(db, now);
+      // 규칙 "요금이 꺼져 있으면 연결 전인 줄이 없다": 되돌린 설정에서 요금이 꺼져 있으면 연결되지 않은 줄을 연결됨으로 바꾼다 (장부 줄 없음. 회원 없는 백업도).
+      opened = enforceFeeOffRule(db, now);
+      // 요금 끄기 규칙이 바꾼 뒤의 마지막 상태를 확정 전에 한 번 더 본다. 첫 호출을 지난 상태에서는 걸리지 않는다
+      // (④ 로 연결 전 줄의 누름은 많아야 하나라서, 그 줄이 연결됨이 되어도 계산한 장부가 늘지 않는다).
+      if (order.includes('users')) checkRestoredConnections(db);
+      // 넣은 표를 끝까지 한 번 읽는다 (읽지 못하는 큰 정수가 있으면 400). 이 뒤로 확정 전에 바뀌는 값은 데이터 표시뿐이다.
+      checkReadable(db, order);
       // 되돌리기가 확정될 때마다 데이터 표시를 새 값으로 바꾼다 (같은 거래 안: 확정되면 함께, 취소되면 함께 취소). 백업 파일에 든 옛 표시가 되살아나지 않는다.
       renewDataMarker(db, { avoid: [markerBefore], ...(pickMarker ? { pick: pickMarker } : {}) });
       // 이미지 파일은 모든 검사를 통과한 뒤, 확정 바로 앞에서 쓴다. 거절된 되돌리기는 uploads/ 에 아무것도 남기지 않는다.
@@ -352,7 +440,7 @@ export function restoreBackup(db, backup, { uploadsDir, backupsDir, io, pickMark
   // 확정된 뒤에 메모리의 평문 코드('관리자 확인' 방식)를 비운다. 인증 방식이 바뀌었거나, 회원을 바꿔 넣었으면 (방식이 그대로여도) 예전 코드는 다른 사람을 가리킬 수 있다.
   if (modeChanged || order.includes('users')) clearPendingPlainCodes();
 
-  return { restoredTables: order, preRestoreFile, preRestoreFilesSkipped: Boolean(preRestoreReport.filesSkipped) };
+  return { restoredTables: order, preRestoreFile, preRestoreFilesSkipped: Boolean(preRestoreReport.filesSkipped), opened };
 }
 
 /** 회원 포함 JSON 백업을 backups/ 에 파일로 남기고, 같은 종류는 최근 keep 개만 둡니다. */

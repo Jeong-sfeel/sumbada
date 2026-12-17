@@ -9,7 +9,8 @@ import { requireAdmin, recheckAdmin, recheckAdminOf } from '../../auth/middlewar
 import { discardFile } from '../../lib/upload.js';
 import { can, ROLES } from '../../auth/roles.js';
 import { hashPassword } from '../../auth/password.js';
-import { getAllSettings, setSetting, validateSettingsPatch, assertSettingsSeen } from '../../services/settings.js';
+import { getAllSettings, getSetting, setSetting, validateSettingsPatch, assertSettingsSeen } from '../../services/settings.js';
+import { enforceFeeOffRule } from '../../services/connections.js';
 import { queryAudit } from '../../services/audit.js';
 import { effectiveVerifyMode, deletePendingVerifications, clearPendingPlainCodes } from '../../services/verification.js';
 import { tx } from '../../db.js';
@@ -28,13 +29,16 @@ export function systemRouter() {
   // ----- 설정 -----
   r.get('/settings', requireAdmin('settings.manage'), (req, res) => res.json({ settings: getAllSettings(req.app.locals.ctx.db) }));
   r.put('/settings', requireAdmin('settings.manage'), (req, res) => {
-    const { db } = req.app.locals.ctx;
+    const { db, now } = req.app.locals.ctx;
     // base: 화면이 읽어 온 값 가운데 이번에 보내는 키들의 값. 설정 키가 아니므로 검사·저장 전에 뗀다.
     const { base, ...patch } = req.body || {};
     // 읽기·검사·비교·저장은 한 트랜잭션이다. 저장하기 전에 모든 키를 검사한다: 하나라도 틀리면 아무것도 저장하지 않고 400 (일부만 저장되는 일이 없다).
     // 그다음 화면이 읽어 온 값(base)이 서버의 지금 값과 같은지 본다 (없으면 400 base_required, 다르면 409 settings_changed).
     // 저장과 '이전 방식으로 받은 코드·토큰 삭제'도 같은 트랜잭션이다. 실제로 적용되는 인증 방식('데모'는 데모 모드를 끄면 '관리자 확인'이 된다)이 바뀔 때만 지운다.
+    // 저장한 뒤 연결 요금이 꺼져 있으면 같은 트랜잭션에서 연결 전인 줄을 모두 연다 (enforceFeeOffRule, 장부 줄 없음).
+    // 감사 기록의 opened (연 줄 수) 는 이번 저장이 요금을 켬 → 끔으로 바꿨거나 연 줄이 있을 때만 붙인다.
     let modeChanged = false;
+    let opened = null;
     tx(db, () => {
       const current = getAllSettings(db);
       validateSettingsPatch(patch, current);
@@ -43,10 +47,12 @@ export function systemRouter() {
       for (const [k, v] of Object.entries(patch)) setSetting(db, k, v);
       modeChanged = effectiveVerifyMode(db) !== modeBefore;
       if (modeChanged) deletePendingVerifications(db);
+      const n = enforceFeeOffRule(db, now());
+      if (n > 0 || (current.connection_fee_enabled === true && getSetting(db, 'connection_fee_enabled') === false)) opened = n;
     });
     // 메모리의 평문 코드는 확정된 뒤에 비운다 (취소됐는데 비우지 않도록).
     if (modeChanged) clearPendingPlainCodes();
-    audit(req, 'settings.update', 'settings', null, patch);
+    audit(req, 'settings.update', 'settings', null, opened === null ? patch : { ...patch, opened });
     res.json({ settings: getAllSettings(db) });
   });
 
@@ -159,8 +165,8 @@ export function systemRouter() {
     let data;
     try { data = JSON.parse(req.file.buffer.toString('utf8')); } catch { throw new HttpError(400, 'invalid_backup', 'JSON 백업 파일이 아니에요.'); }
     const result = restoreBackup(db, data, { uploadsDir, backupsDir }, now());
-    audit(req, 'backup.restore', 'backup', null, { tables: result.restoredTables, preRestore: basename(result.preRestoreFile), ...(result.preRestoreFilesSkipped ? { preRestoreFilesSkipped: true } : {}) });
-    res.json({ ok: true, restoredTables: result.restoredTables, preRestoreFile: basename(result.preRestoreFile) });
+    audit(req, 'backup.restore', 'backup', null, { tables: result.restoredTables, preRestore: basename(result.preRestoreFile), ...(result.preRestoreFilesSkipped ? { preRestoreFilesSkipped: true } : {}), ...(result.opened > 0 ? { opened: result.opened } : {}) });
+    res.json({ ok: true, restoredTables: result.restoredTables, preRestoreFile: basename(result.preRestoreFile), opened: result.opened });
   });
 
   // ----- 통계 -----

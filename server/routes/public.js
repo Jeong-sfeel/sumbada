@@ -7,6 +7,7 @@ import { loadAdmin, MUST_CHANGE_PASSWORD_MESSAGE } from '../auth/middleware.js';
 import { can } from '../auth/roles.js';
 import { escapeHtml } from '../../public/shared/escape.js';
 import { hashSeed } from '../lib/rng.js';
+import { pricingOf } from '../services/connections.js';
 
 const AVATAR_BG = ['#FDE2E1', '#E3F0FF', '#E6F6EE', '#FFF3D6', '#EFE7FF', '#E0F7F7', '#FFE9D9', '#F1F1F3'];
 const AVATAR_FG = ['#E8453C', '#2F6FDB', '#1E9E6A', '#C98A00', '#7A4FD8', '#16968F', '#D2691E', '#3A3A3F'];
@@ -19,17 +20,17 @@ export function publicRouter() {
     const preview = String(req.query.preview || '');
     if (!preview) {
       const { version, doc } = getPublished(db);
-      return res.json({ version, doc: filterVisible(doc, now()) });
+      return res.json({ version, doc: filterVisible(doc, now()), pricing: pricingOf(db) });
     }
     // 미리보기는 홈페이지를 편집할 수 있는 관리자(content.edit)만, 첫 비밀번호를 바꾼 뒤에 볼 수 있다.
     const admin = loadAdmin(req);
     if (!admin) throw new HttpError(403, 'preview_forbidden', '미리보기는 관리자만 볼 수 있어요.');
     if (admin.must_change_pw) throw new HttpError(403, 'must_change_password', MUST_CHANGE_PASSWORD_MESSAGE);
     if (!can(admin.role, 'content.edit')) throw new HttpError(403, 'preview_forbidden', '미리보기는 홈페이지를 편집할 수 있는 관리자만 볼 수 있어요.');
-    if (preview === 'draft') return res.json({ preview: 'draft', doc: filterVisible(getDraft(db).doc, now()) });
+    if (preview === 'draft') return res.json({ preview: 'draft', doc: filterVisible(getDraft(db).doc, now()), pricing: pricingOf(db) });
     const m = /^v(\d+)$/.exec(preview);
     if (!m) throw new HttpError(400, 'invalid_preview', '미리보기 값이 올바르지 않아요.');
-    return res.json({ preview, doc: filterVisible(getVersion(db, m[1]).doc, now()) });
+    return res.json({ preview, doc: filterVisible(getVersion(db, m[1]).doc, now()), pricing: pricingOf(db) });
   }));
 
   r.get('/api/posts', ah(async (req, res) => {

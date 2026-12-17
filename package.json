@@ -11,7 +11,7 @@
   "scripts": {
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
-    "test": "node --test \"test/*.test.js\"",
+    "test": "node --test --import ./test/setup-stdout.mjs \"test/*.test.js\"",
     "e2e": "node scripts/e2e.mjs",
     "backup": "node scripts/backup.mjs",
     "reset": "node scripts/reset.mjs"

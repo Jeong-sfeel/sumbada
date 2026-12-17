@@ -9,6 +9,7 @@ import { escapeHtml, safeUrl } from '../../public/shared/escape.js';
 import { themeCss } from '../../public/shared/theme.js';
 import { fontOf } from '../../public/shared/sections.js';
 import { getPublishedPost } from '../services/posts.js';
+import { pricingOf } from '../services/connections.js';
 
 const PUBLIC = join(ROOT, 'public');
 
@@ -34,11 +35,11 @@ export function pagesRouter() {
     const { db, now } = req.app.locals.ctx;
     const { doc } = getPublished(db);
     const t = typeof title === 'function' ? title(req, db) : title;
-    let html = readFileSync(join(PUBLIC, file), 'utf8').replace('<!--HEAD-->', head(doc.settings || {}, t));
+    let html = readFileSync(join(PUBLIC, file), 'utf8').replace('<!--HEAD-->', () => head(doc.settings || {}, t));
     if (prerender) {
-      // 같은 렌더러로 첫 화면을 미리 그려 보냅니다 (빠른 첫 표시·검색엔진·JS 없이도 내용 보임).
-      const v = renderSite(filterVisible(doc, now()), { page: 'home' });
-      html = html.replace('<!--BODY-->', `${v.header}<main id="main">${v.main}</main>${v.footer}${v.float}`);
+      // 같은 렌더러로 첫 화면을 미리 그려 보냅니다 (빠른 첫 표시·검색엔진·JS 없이도 내용 보임). 요금 안내는 /api/site 와 같은 값 (pricingOf) 으로 그립니다.
+      const v = renderSite(filterVisible(doc, now()), { page: 'home', pricing: pricingOf(db) });
+      html = html.replace('<!--BODY-->', () => `${v.header}<main id="main">${v.main}</main>${v.footer}${v.float}`);
     }
     res.type('html').set('Cache-Control', 'no-store').send(html);
   };

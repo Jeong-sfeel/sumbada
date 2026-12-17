@@ -141,7 +141,7 @@ test('[9-C] freezeWithNotice locks the form and puts one notice in it (a second 
 
 test('[9-C] describeSettings lists the values that were typed so a refused save keeps them readable', () => {
   const lines = describeSettings({ demo_mode: true, demo_accept_rate: 0.5, interest_daily_limit: 7, birth_year_min: 1990, birth_year_max: 2004, verify_mode: 'admin' });
-  assert.equal(lines.length, 6);
+  assert.equal(lines.length, 10); // 연결 요금 네 칸이 더해졌다 (없는 값은 '-')
   assert.ok(lines.join('\n').includes('데모 모드: 켬'));
   assert.ok(lines.join('\n').includes('0.5'));
   assert.ok(lines.join('\n').includes('관리자 확인'));
@@ -1148,16 +1148,16 @@ test('[10-7] readNumberBox: an empty or blank box is "no value" (null), not 0; a
 });
 
 test('[10-7] readSettingsForm: an empty box is reported by its label and nothing is read as 0; a filled form gives the values', () => {
-  const filled = { demo_mode: false, demo_accept_rate: '0.4', interest_daily_limit: '0', birth_year_min: '1990', birth_year_max: '2006', verify_mode: 'admin' };
+  const filled = { demo_mode: false, demo_accept_rate: '0.4', interest_daily_limit: '0', birth_year_min: '1990', birth_year_max: '2006', verify_mode: 'admin', connection_fee_enabled: false, connection_fee_amount: '4900', connection_free_count: '1', connection_wait_days: '3' };
   const ok = readSettingsForm(filled);
   assert.deepEqual(ok.missing, []);
-  assert.deepEqual(ok.values, { demo_mode: false, demo_accept_rate: 0.4, interest_daily_limit: 0, birth_year_min: 1990, birth_year_max: 2006, verify_mode: 'admin' }, '0 은 적은 값이다');
+  assert.deepEqual(ok.values, { demo_mode: false, demo_accept_rate: 0.4, interest_daily_limit: 0, birth_year_min: 1990, birth_year_max: 2006, verify_mode: 'admin', connection_fee_enabled: false, connection_fee_amount: 4900, connection_free_count: 1, connection_wait_days: 3 }, '0 은 적은 값이다');
   const empty = readSettingsForm({ ...filled, interest_daily_limit: '', demo_accept_rate: '  ' });
   assert.deepEqual(empty.missing, ['데모 상대 최소 수락률', '하루 관심 표시 한도']);
   assert.equal(empty.values.interest_daily_limit, null);
   assert.equal(empty.values.demo_accept_rate, null);
-  const all = readSettingsForm({ demo_mode: true, demo_accept_rate: '', interest_daily_limit: '', birth_year_min: '', birth_year_max: '', verify_mode: 'demo' });
-  assert.equal(all.missing.length, 4);
+  const all = readSettingsForm({ demo_mode: true, demo_accept_rate: '', interest_daily_limit: '', birth_year_min: '', birth_year_max: '', verify_mode: 'demo', connection_fee_enabled: true, connection_fee_amount: '', connection_free_count: '', connection_wait_days: '' });
+  assert.equal(all.missing.length, 7);
 });
 
 test('[10-7][소스 확인] settings.js reads every number box through readSettingsForm and tells which box is empty before anything is sent; venues.js reads latitude and longitude the same way; no admin screen file turns an input value into a number with a bare Number(...value) except the font-size select', () => {

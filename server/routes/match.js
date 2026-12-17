@@ -11,6 +11,7 @@ import { submitFeedback } from '../services/feedback.js';
 import { block, unblock, isBlocked, report } from '../services/safety.js';
 import { publicView } from '../services/users.js';
 import { hydrateUser } from '../services/features.js';
+import { connectionView, pressConnect, cancelConnect, assertConnected, assertAppointmentConnected, listPayments } from '../services/connections.js';
 
 const userRow = (db, id) => db.prepare('select * from users where id=?').get(id);
 
@@ -22,48 +23,94 @@ function openMatch(db, matchId, userId) {
   return { m, partnerId };
 }
 
+/** 대화방 안의 것(메시지 읽기·쓰기, 조율)을 여는 길: openMatch (없음 404, 차단 403) + 연결 관문 (연결 줄이 있고 연결 전이면 403 connection_required). */
+function openRoom(db, matchId, userId, now) {
+  const opened = openMatch(db, matchId, userId);
+  assertConnected(db, opened.m.id, now);
+  return opened;
+}
+
+/** 연결 줄이 있고 아직 연결되지 않았으면 (요금을 내기 전) 대화방 안의 것(메시지·약속)을 응답에 싣지 않는다. */
+const isLocked = (connection) => connection !== null && connection.status !== 'connected';
+
+/** 누르기·취소: 409 connection_changed 는 지금 상태(connection)를 본문에 실어 직접 응답한다 (화면이 서버의 지금 상태로 다시 그린다). 그 밖의 오류는 그대로 넘긴다. */
+function replyConnection(res, run) {
+  let connection;
+  try {
+    connection = run();
+  } catch (err) {
+    if (err instanceof HttpError && err.code === 'connection_changed') return res.status(409).json({ error: err.code, message: err.message, connection: err.connection ?? null });
+    throw err;
+  }
+  return res.json({ connection });
+}
+
 export function matchRouter() {
   const r = Router();
   r.use(requireUser, tick);
 
   r.get('/matches', (req, res) => {
-    const { db } = req.app.locals.ctx;
+    const { db, now } = req.app.locals.ctx;
     const uid = req.user.id;
+    const at = now();
     const items = listMatchIds(db, uid)
       .filter((m) => !isBlocked(db, uid, partnerOf(m, uid)))
-      .map((m) => ({
-        id: m.id, createdAt: m.created_at, partner: publicView(userRow(db, partnerOf(m, uid)), { matched: true }),
-        lastMessage: lastMessage(db, m.id), unread: unreadCount(db, m.id, uid), appointment: getAppointmentForMatch(db, m.id),
-      }));
+      .map((m) => {
+        const connection = connectionView(db, m, uid, at);
+        const locked = isLocked(connection);
+        return {
+          id: m.id, createdAt: m.created_at, partner: publicView(userRow(db, partnerOf(m, uid)), { matched: true }), connection,
+          lastMessage: locked ? null : lastMessage(db, m.id), unread: locked ? 0 : unreadCount(db, m.id, uid), appointment: locked ? null : getAppointmentForMatch(db, m.id),
+        };
+      });
     res.json({ items });
   });
 
   r.get('/matches/:id', (req, res) => {
-    const { db } = req.app.locals.ctx;
+    const { db, now } = req.app.locals.ctx;
     const { m, partnerId } = openMatch(db, req.params.id, req.user.id);
     const partner = hydrateUser(userRow(db, partnerId));
+    const connection = connectionView(db, m, req.user.id, now());
+    const locked = isLocked(connection);
     res.json({
-      match: { id: m.id, createdAt: m.created_at }, partner: publicView(partner, { matched: true }),
-      messages: listMessages(db, m.id, req.user.id), appointment: getAppointmentForMatch(db, m.id),
+      match: { id: m.id, createdAt: m.created_at }, partner: publicView(partner, { matched: true }), connection,
+      messages: locked ? [] : listMessages(db, m.id, req.user.id), appointment: locked ? null : getAppointmentForMatch(db, m.id),
       myPattern: hydrateUser(userRow(db, req.user.id)).availability, partnerHasPattern: Object.keys(partner.availability).length > 0,
     });
   });
 
-  r.get('/matches/:id/messages', (req, res) => {
-    const { db } = req.app.locals.ctx;
+  // 연결하기·연결 취소 (기다림 없는 동기 코드: openMatch 와 서비스의 거래 사이에 다른 요청이 끼어들지 않는다)
+  r.post('/matches/:id/connect', (req, res) => {
+    const { db, now } = req.app.locals.ctx;
     const { m } = openMatch(db, req.params.id, req.user.id);
+    replyConnection(res, () => pressConnect(db, m, req.user.id, req.body?.base, now()));
+  });
+  r.delete('/matches/:id/connect', (req, res) => {
+    const { db, now } = req.app.locals.ctx;
+    const { m } = openMatch(db, req.params.id, req.user.id);
+    replyConnection(res, () => cancelConnect(db, m, req.user.id, req.body?.base, now()));
+  });
+  r.get('/me/payments', (req, res) => {
+    res.json({ items: listPayments(req.app.locals.ctx.db, req.user.id) });
+  });
+
+  r.get('/matches/:id/messages', (req, res) => {
+    const { db, now } = req.app.locals.ctx;
+    const { m } = openRoom(db, req.params.id, req.user.id, now());
     res.json({ items: listMessages(db, m.id, req.user.id, Number(req.query.after) || 0), appointment: getAppointmentForMatch(db, m.id) });
   });
 
   r.post('/matches/:id/messages', (req, res) => {
     const { db, now, delayMs } = req.app.locals.ctx;
-    const { m } = openMatch(db, req.params.id, req.user.id);
+    const { m } = openRoom(db, req.params.id, req.user.id, now());
     res.json(sendMessage(db, m.id, req.user.id, req.body?.body, now(), { delayMs }));
   });
 
   r.post('/matches/:id/coordinate', ah(async (req, res) => {
     const { db, agent, now, delayMs } = req.app.locals.ctx;
-    const { m } = openMatch(db, req.params.id, req.user.id);
+    // 연결 관문은 기다림 앞에서 본다. 기다림 뒤에 다시 보지 않는 까닭: connected 가 된 줄을 되돌리는 쓰기가 없고 (connected 는 끝 상태),
+    // 줄이 없던 매칭에 줄이 새로 생기는 길도 없다 (줄은 매칭을 처음 만들 때만 생긴다). 회원 포함 백업 되돌리기는 아래 assertDbEpoch 가 막는다.
+    const { m } = openRoom(db, req.params.id, req.user.id, now());
     const epoch = dbEpoch(db);
     const result = await agent.coordinate(m.id, req.user.id, now(), { epoch }); // 도구가 DB 를 읽기 직전마다 이 번호를 확인한다
     assertDbEpoch(db, epoch); // 기다리는 사이 백업 되돌리기가 확정됐으면 대화방·회원 번호를 믿을 수 없다
@@ -76,17 +123,24 @@ export function matchRouter() {
     res.json({ proposal: result.proposal, message: result.message, appointment, slots: result.slots, mode: result.mode });
   }));
 
+  // 약속 길은 서비스를 부르기 전에 그 약속의 매칭으로 연결 관문을 본다 (약속이 없으면 서비스가 404 를 낸다).
   r.post('/appointments/:id/confirm', (req, res) => {
     const { db, now } = req.app.locals.ctx;
-    res.json({ appointment: confirmAppointment(db, int(req.params.id, { min: 1, field: 'id' }), req.user.id, now()) });
+    const id = int(req.params.id, { min: 1, field: 'id' });
+    assertAppointmentConnected(db, id, now());
+    res.json({ appointment: confirmAppointment(db, id, req.user.id, now()) });
   });
   r.post('/appointments/:id/met', (req, res) => {
     const { db, now } = req.app.locals.ctx;
-    res.json({ appointment: markMet(db, int(req.params.id, { min: 1, field: 'id' }), req.user.id, now()) });
+    const id = int(req.params.id, { min: 1, field: 'id' });
+    assertAppointmentConnected(db, id, now());
+    res.json({ appointment: markMet(db, id, req.user.id, now()) });
   });
   r.post('/appointments/:id/feedback', (req, res) => {
     const { db, now } = req.app.locals.ctx;
-    const { before, after } = submitFeedback(db, int(req.params.id, { min: 1, field: 'id' }), req.user.id, req.body || {}, now());
+    const id = int(req.params.id, { min: 1, field: 'id' });
+    assertAppointmentConnected(db, id, now());
+    const { before, after } = submitFeedback(db, id, req.user.id, req.body || {}, now());
     res.json({ ok: true, before, after });
   });
 

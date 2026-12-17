@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, readFileSync, rmSync, existsSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
-import { buildBackup, restoreBackup, autoBackup, dbSnapshotPath, backupFileKind, CONTENT_TABLES, MEMBER_TABLES } from '../server/services/backup.js';
+import { buildBackup, restoreBackup, autoBackup, dbSnapshotPath, backupFileKind, CONTENT_TABLES, MEMBER_TABLES, OPTIONAL_MEMBER_TABLES } from '../server/services/backup.js';
 import { getDraft, getPublished, saveDraft, requestApproval, approve } from '../server/services/cms.js';
 import { addMedia } from '../server/services/media.js';
 import { DEFAULT_SITE_DOC } from '../server/seed/site-content.js';
@@ -246,7 +246,7 @@ test('restore refuses a backup with a content table missing, but a whole content
   }
   assert.ok(restoreBackup(db, content, { uploadsDir, backupsDir }, FIXED_NOW + 2000).restoredTables.length === CONTENT_TABLES.length);
   const full = buildBackup(db, { includeMembers: true, uploadsDir }, FIXED_NOW);
-  assert.equal(restoreBackup(db, full, { uploadsDir, backupsDir }, FIXED_NOW + 3000).restoredTables.length, CONTENT_TABLES.length + MEMBER_TABLES.length);
+  assert.equal(restoreBackup(db, full, { uploadsDir, backupsDir }, FIXED_NOW + 3000).restoredTables.length, CONTENT_TABLES.length + MEMBER_TABLES.length + OPTIONAL_MEMBER_TABLES.length);
 });
 
 function appointmentAt(db, venueId) {

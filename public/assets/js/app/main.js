@@ -123,7 +123,7 @@ async function pulse() {
       for (const m of r.matches) {
         if (!app.knownMatches.has(m.id)) {
           app.knownMatches.add(m.id);
-          toast('새로운 매칭이 생겼어요! 매칭·대화에서 인사를 건네 보세요 💌', 'ok', 5000);
+          toast('새로운 매칭이 생겼어요! [매칭·대화]에서 확인해 보세요 💌', 'ok', 5000); // 연결 요금이 켜져 있으면 연결 전에는 인사할 수 없으므로 '인사' 를 말하지 않는다
           window.dispatchEvent(new CustomEvent('sumbada:match', { detail: { id: m.id } }));
         }
       }

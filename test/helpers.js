@@ -1,6 +1,7 @@
 // 테스트 공용 도우미 (테스트 전용 코드 — 서버 코드에서 import 하지 않음)
 import { randomBytes } from 'node:crypto';
 import { openDb } from '../server/db.js';
+import { setSetting } from '../server/services/settings.js';
 
 export const FIXED_NOW = Date.parse('2026-11-20T03:00:00Z'); // KST 2026-11-20 12:00
 
@@ -23,21 +24,27 @@ export async function seeded() {
 }
 
 let userSeq = 0;
-/** 테스트용 실제 회원(데모 아님)을 만들고 id 를 돌려줍니다. */
+/** 테스트용 회원을 만들고 id 를 돌려줍니다. 기본은 실제 회원(데모 아님)이고, overrides 에 is_demo: 1 을 주면 가상 프로필입니다. */
 export function makeUser(db, overrides = {}) {
   userSeq += 1;
   const u = {
     nickname: `테스터${userSeq}`, gender: 'M', seeking: 'F', birth_year: 1999, district: '수영구', job_type: 'student',
     interview_done: 1, keywords: ['러닝', '카페', '영화'], traits: { ei: 'E', jp: 'J', ft: 'F', hs: 'S' },
     vals: { contact: 'sometimes', date: 'mixed' }, lifestyle: { drink: 'sometimes', smoke: 'no' }, pref: { ageMin: 21, ageMax: 29 },
-    availability: { sat: ['afternoon', 'evening'], sun: ['lunch'] }, demo_day_offset: 0, ...overrides,
+    availability: { sat: ['afternoon', 'evening'], sun: ['lunch'] }, demo_day_offset: 0, is_demo: 0, ...overrides,
   };
   const r = db.prepare(`insert into users(nickname, gender, seeking, birth_year, district, job_type, interview_done, keywords, traits, vals,
-    lifestyle, pref, availability, demo_day_offset, is_demo, created_at) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)`)
+    lifestyle, pref, availability, demo_day_offset, is_demo, created_at) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(u.nickname, u.gender, u.seeking, u.birth_year, u.district, u.job_type, u.interview_done, JSON.stringify(u.keywords),
       JSON.stringify(u.traits), JSON.stringify(u.vals), JSON.stringify(u.lifestyle), JSON.stringify(u.pref), JSON.stringify(u.availability),
-      u.demo_day_offset, FIXED_NOW);
+      u.demo_day_offset, u.is_demo ? 1 : 0, FIXED_NOW);
   return Number(r.lastInsertRowid);
+}
+
+/** 테스트용: 연결 요금을 켜고 (connection_fee_enabled: true) overrides 의 설정도 함께 쓴다 (예: { connection_free_count: 0 }). */
+export function enableFee(db, overrides = {}) {
+  setSetting(db, 'connection_fee_enabled', true);
+  for (const [k, v] of Object.entries(overrides)) setSetting(db, k, v);
 }
 
 /** 테스트용 서버를 임시 폴더·메모리 DB로 띄웁니다. */

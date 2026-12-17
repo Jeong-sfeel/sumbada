@@ -2,6 +2,7 @@
 // DOM 에 의존하지 않는 순수 함수라서 서버(첫 화면 미리 그리기·테스트)와 브라우저(미리보기)가 같이 씁니다.
 // 모든 텍스트는 escapeHtml / inlineMarkup, 모든 주소는 safeUrl 을 거칩니다.
 import { escapeHtml as e, inlineMarkup as rich, safeUrl } from '../../../shared/escape.js';
+import { pricingLines } from '../../../shared/pricing-text.js';
 
 const url = (u) => e(safeUrl(u));
 const lines = (s) => String(s || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
@@ -277,10 +278,29 @@ export function renderFloat(doc) {
   return `<div class="float-cta" data-float-cta aria-hidden="true"><a class="float-btn" ${linkAttrs(f.href)}><img src="${url(logo)}" alt="">${e(f.label)}</a></div>`;
 }
 
-/** 전체 화면: { header, main, footer, float } */
+/** 요금 안내 한 덩어리 (CMS 섹션이 아니다). 문장은 pricingLines 가 설정값(ctx.pricing)으로 만든다. pricing 이 null(요금 끔)이면 그리지 않는다. */
+function pricingBlock(pricing) {
+  const items = pricingLines(pricing);
+  if (!items.length) return '';
+  return `<section class="section" id="pricing" aria-labelledby="pricing-title">
+    <div class="container narrow">
+      <div class="section-head"><h2 id="pricing-title">요금 안내</h2></div>
+      <ul class="contact-points">${items.map((x) => `<li>${e(x)}</li>`).join('')}</ul>
+    </div>
+  </section>`;
+}
+
+/** 전체 화면: { header, main, footer, float }. ctx.pricing 이 있으면 요금 안내를 첫 FAQ·문의 섹션 앞에 (둘 다 없으면 맨 끝에) 넣는다. */
 export function renderSite(doc, ctx = {}) {
   const c = { ...ctx, page: ctx.page || 'home', logo: doc.settings?.logo || LOGO_FALLBACK };
-  const main = (doc.sections || []).filter((s) => s.visible !== false && s.type !== 'topbar').map((s) => renderSection(s, c)).join('\n');
+  const shown = (doc.sections || []).filter((s) => s.visible !== false && s.type !== 'topbar');
+  const parts = shown.map((s) => renderSection(s, c));
+  const pricing = pricingBlock(c.pricing);
+  if (pricing) {
+    const at = shown.findIndex((s) => s.type === 'faq' || s.type === 'contact');
+    parts.splice(at < 0 ? parts.length : at, 0, pricing);
+  }
+  const main = parts.join('\n');
   return { header: renderHeader(doc, c), main, footer: renderFooter(doc), float: renderFloat(doc) };
 }
 

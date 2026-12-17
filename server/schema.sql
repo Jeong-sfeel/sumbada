@@ -1,4 +1,5 @@
--- 썸바다 DB 스키마 v1 (node:sqlite)
+-- 썸바다 DB 스키마 v2 (node:sqlite)
+-- 모든 문장이 IF NOT EXISTS 라서, 버전이 낮은 DB 에서 다시 실행하면 없는 표·색인만 더해진다 (v2: 연결 요금 표 둘).
 -- 시각 값은 모두 epoch milliseconds(INTEGER), JSON 값은 TEXT 로 저장합니다.
 
 -- ===== 회원 =====
@@ -325,6 +326,40 @@ CREATE TABLE IF NOT EXISTS demo_queue (
   ref_id    INTEGER,
   due_at    INTEGER NOT NULL,
   done      INTEGER NOT NULL DEFAULT 0
+);
+
+-- ===== 연결 요금 (모의 결제) =====
+-- 매칭마다 한 줄. 요금 설정이 켜져 있을 때 매칭이 생기면 만든다 (줄이 없는 매칭은 열린 대화방).
+-- a_* 는 matches.user_a 쪽, b_* 는 matches.user_b 쪽의 이번 회차 누름과 그때 기록한 견적이다.
+-- a_press_seq·b_press_seq 는 그쪽 누름을 기록할 때마다 1 씩 오르는 수다 (취소의 기준값). 취소·마감·다시 열기·연결·요금 끄기는 이 값을 낮추거나 지우지 않는다. 백업을 되돌리면 백업에 든 값이 된다.
+CREATE TABLE IF NOT EXISTS connections (
+  match_id        INTEGER PRIMARY KEY REFERENCES matches(id) ON DELETE CASCADE,
+  status          TEXT NOT NULL CHECK (status IN ('waiting','connected','expired')),
+  round           INTEGER NOT NULL DEFAULT 1,
+  deadline_at     INTEGER NOT NULL,
+  a_pressed_at    INTEGER,
+  a_quote_kind    TEXT CHECK (a_quote_kind IN ('free','paid')),
+  a_quote_amount  INTEGER,
+  b_pressed_at    INTEGER,
+  b_quote_kind    TEXT CHECK (b_quote_kind IN ('free','paid')),
+  b_quote_amount  INTEGER,
+  a_press_seq     INTEGER NOT NULL DEFAULT 0,
+  b_press_seq     INTEGER NOT NULL DEFAULT 0,
+  connected_at    INTEGER,
+  created_at      INTEGER NOT NULL
+);
+
+-- 연결될 때 사람마다 한 줄 (모의 결제 장부). 상대가 가상 프로필이면 trial=1, 가상 프로필 쪽 줄은 쓰지 않는다.
+CREATE TABLE IF NOT EXISTS connection_payments (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  match_id    INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL CHECK (kind IN ('free','paid')),
+  amount      INTEGER NOT NULL,
+  trial       INTEGER NOT NULL DEFAULT 0,
+  mock        INTEGER NOT NULL DEFAULT 1,
+  created_at  INTEGER NOT NULL,
+  UNIQUE (match_id, user_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_decisions_to ON decisions(to_id, kind);

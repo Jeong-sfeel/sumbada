@@ -612,7 +612,7 @@ test('[9-E][소스 확인] today.js: [하루 넘기기] only says the day was pa
 });
 
 test('[9-E][소스 확인] member app: every success sentence in toast( / result cards is listed in the table of this round (a new one fails here until it is checked against what the code knows at that moment)', () => {
-  // 훑기 표와 같은 목록: 파일 → toast 성공 문장(앞 12자) 개수. 새 성공 문장이 생기면 이 숫자를 보고 표를 다시 본다.
+  // 목록: 파일 → toast 성공 문장(앞 12자) 개수. 새 성공 문장이 생기면 이 숫자를 고친다.
   const table = { 'app/main.js': 1, 'app/pages/candidates.js': 1, 'app/pages/chat.js': 5, 'app/pages/interview.js': 1, 'app/pages/me.js': 3, 'app/pages/today.js': 1, 'auth/signup.js': 1 };
   for (const [rel, expected] of Object.entries(table)) {
     const src = read(`public/assets/js/${rel}`);

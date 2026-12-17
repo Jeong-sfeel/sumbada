@@ -1,4 +1,5 @@
 // 설정 화면의 순수 함수
+import { commaNumber } from './pricing-text.js';
 
 /** obj 에서 keys 에 든 키만 뽑는다 (없는 키는 건너뛴다). 저장할 때 보내는 값들의 '화면이 읽어 온 값'(base)을 만든다. */
 export function pickKeys(obj, keys) {
@@ -18,6 +19,10 @@ export function describeSettings(values) {
     ['가입 가능 출생연도 (부터)', v.birth_year_min],
     ['가입 가능 출생연도 (까지)', v.birth_year_max],
     ['인증 방식', v.verify_mode === undefined ? undefined : (VERIFY_LABELS[v.verify_mode] || v.verify_mode)],
+    ['연결 요금', v.connection_fee_enabled === undefined ? undefined : (v.connection_fee_enabled ? '켬' : '끔')],
+    ['연결 요금 금액', v.connection_fee_amount === undefined ? undefined : `${commaNumber(v.connection_fee_amount)}원`],
+    ['무료 연결 횟수', v.connection_free_count === undefined ? undefined : `${v.connection_free_count}회`],
+    ['연결을 기다리는 기간', v.connection_wait_days === undefined ? undefined : `${v.connection_wait_days}일`],
   ];
   return rows.map(([label, value]) => `${label}: ${value === undefined ? '-' : value}`);
 }
@@ -34,6 +39,7 @@ export function changedSettings(values, base) {
 const SETTING_LABELS = {
   demo_mode: '데모 모드', demo_accept_rate: '데모 상대 최소 수락률', interest_daily_limit: '하루 관심 표시 한도',
   birth_year_min: '가입 가능 출생연도 (부터)', birth_year_max: '가입 가능 출생연도 (까지)', verify_mode: '인증 방식',
+  connection_fee_enabled: '연결 요금', connection_fee_amount: '연결 요금 금액', connection_free_count: '무료 연결 횟수', connection_wait_days: '연결을 기다리는 기간',
 };
 
 /**
@@ -56,21 +62,24 @@ export function readNumberBox(raw) {
   return Number.isFinite(n) ? n : null;
 }
 
-const NUMBER_KEYS = ['demo_accept_rate', 'interest_daily_limit', 'birth_year_min', 'birth_year_max'];
+const NUMBER_KEYS = ['demo_accept_rate', 'interest_daily_limit', 'birth_year_min', 'birth_year_max', 'connection_fee_amount', 'connection_free_count', 'connection_wait_days'];
 
 /**
  * 설정 화면의 칸 글자(raw)를 값으로 읽는다. 숫자 칸이 비었으면 값은 null 이고 그 칸의 이름이 missing 에 든다 (화면은 보내기 전에 '값을 적어 주세요' 로 알린다).
- * raw: { demo_mode: boolean, demo_accept_rate: '글자', … , verify_mode: '글자' }
+ * raw: { demo_mode: boolean, demo_accept_rate: '글자', … , verify_mode: '글자', connection_fee_enabled: boolean, connection_fee_amount: '글자', … }
  */
 export function readSettingsForm(raw) {
   const r = raw || {};
-  const values = { demo_mode: Boolean(r.demo_mode), verify_mode: r.verify_mode };
+  const values = { demo_mode: Boolean(r.demo_mode), verify_mode: r.verify_mode, connection_fee_enabled: Boolean(r.connection_fee_enabled) };
   const missing = [];
   for (const k of NUMBER_KEYS) {
     values[k] = readNumberBox(r[k]);
     if (values[k] === null) missing.push(SETTING_LABELS[k]);
   }
   // 값의 순서를 화면 칸 순서로
-  const ordered = { demo_mode: values.demo_mode, demo_accept_rate: values.demo_accept_rate, interest_daily_limit: values.interest_daily_limit, birth_year_min: values.birth_year_min, birth_year_max: values.birth_year_max, verify_mode: values.verify_mode };
+  const ordered = {
+    demo_mode: values.demo_mode, demo_accept_rate: values.demo_accept_rate, interest_daily_limit: values.interest_daily_limit, birth_year_min: values.birth_year_min, birth_year_max: values.birth_year_max, verify_mode: values.verify_mode,
+    connection_fee_enabled: values.connection_fee_enabled, connection_fee_amount: values.connection_fee_amount, connection_free_count: values.connection_free_count, connection_wait_days: values.connection_wait_days,
+  };
   return { values: ordered, missing };
 }

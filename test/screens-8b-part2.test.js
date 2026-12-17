@@ -1,4 +1,4 @@
-// 고침 8차-b 2부 (화면 사전 점검 V1~V9).
+// 고침 8차-b 2부.
 //  - 순수 함수(채팅 합치기, 이동 주소 검사, 화면 번호)는 동작을 시험한다.
 //  - 화면 코드(브라우저 전용)는 소스 확인 시험이다 (이름에 '[소스 확인]' 을 붙였다). 동작을 보증하는 시험이 아니다.
 import { test } from 'node:test';
@@ -101,7 +101,7 @@ test('[8b-V2][소스 확인] app main.js: the view number is raised at the top o
 });
 
 test('[8b-V2][소스 확인] member screens: after an await each screen checks ctx.isActive() before it draws, starts a timer, registers a window listener or navigates', () => {
-  // 표(보고서)와 같은 목록: 파일 → 그 파일이 await 뒤에 하는 일과 확인 횟수의 하한
+  // 목록: 파일 → 그 파일이 await 뒤에 하는 일과 확인 횟수의 하한
   const table = { today: 4, interview: 5, me: 5, candidates: 2, chat: 6, matches: 0 };
   for (const [name, min] of Object.entries(table)) {
     const n = page(name).split('ctx.isActive()').length - 1;
