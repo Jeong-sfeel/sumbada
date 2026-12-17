@@ -1,9 +1,10 @@
 // 차트 (Chart.js, /vendor/chart.umd.js 로컬 제공)
 // dataviz 원칙: 축은 하나, 얇은 막대(끝 4px 둥글게)·2px 선, 범례는 계열이 2개 이상일 때만,
-// 계열 색은 검증된 고정 순서(파랑·주황·청록 — validate_palette.js 통과), 글자는 글자색, 마우스를 올리면 툴팁.
+// 계열 색은 고정 순서(파랑·주황·청록), 글자는 글자색, 마우스를 올리면 툴팁.
+// 강조색이 파랑이라 '취향 막대'에서 기준보다 덜 중요한 쪽은 두 번째 계열(주황)로 칠해 구분해요.
 // 색·글자 크기는 tokens.css 에서 읽어요 (--series-1~3, --ink-2, --muted, --chart-grid, --chart-ref, --ink, --text-inverse, --fs-*).
 // 아래 FALLBACK 은 토큰을 못 읽을 때만 씁니다 (tokens.css 와 같은 값).
-const FALLBACK = { series: ['#2A78D6', '#EB6834', '#1BAF7A'], ink: '#3A3A3F', muted: '#6B6B73', grid: '#EEEEF0', ref: '#B9B9C0', tip: '#111111', inverse: '#FFFFFF', accent: '#CF352C' };
+const FALLBACK = { series: ['#2A78D6', '#EB6834', '#1BAF7A'], ink: '#3A3A3F', muted: '#6B6B73', grid: '#EEEEF0', ref: '#B9B9C0', tip: '#0B1220', inverse: '#FFFFFF', accent: '#0369A1' };
 const css = (name, fb) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fb;
 /** 계열 색 (0부터) */
 export const seriesColor = (i) => css(`--series-${i + 1}`, FALLBACK.series[i]);
@@ -59,7 +60,7 @@ export function weightBarChart(canvas, w, labels) {
     data: {
       labels: keys.map((k) => labels[k]),
       datasets: [{
-        label: '중요도', data: vals.map((v) => [1, v]), backgroundColor: vals.map((v) => (v >= 1 ? accent : SERIES[0])),
+        label: '중요도', data: vals.map((v) => [1, v]), backgroundColor: vals.map((v) => (v >= 1 ? accent : SERIES[1])),
         borderRadius: 4, borderSkipped: false, barThickness: 14,
       }],
     },

@@ -12,6 +12,8 @@ import { logAudit, queryAudit } from '../server/services/audit.js';
 import { getStats } from '../server/services/stats.js';
 import { checkUpload } from '../server/lib/upload.js';
 import { DEFAULT_SITE_DOC } from '../server/seed/site-content.js';
+import { SECTION_TYPES, emptySectionData } from '../public/shared/sections.js';
+import { renderSite } from '../public/assets/js/site/render.js';
 import { mkdtempSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -210,4 +212,69 @@ test('stats summarise members, matches and feedback', async () => {
   assert.equal(s.series.signups.length, 14);
   assert.deepEqual(Object.keys(s.feedback), ['1', '2', '3', '4', '5']);
   assert.equal(s.kpis.pendingApprovals, 0);
+});
+
+// ---------------------------------------------------------------- 비교표 섹션
+
+const compareOf = (doc) => doc.sections.find((s) => s.type === 'compare');
+const refuse = (fn, where) => assert.throws(fn, (e) => e.status === 400 && e.code === 'invalid_doc' && e.message.includes(where), where);
+const aRow = (n = 0) => ({ label: `항목${n}`, ours: '우리', b: '가', c: '나', d: '다' });
+
+test('compare: the section kind lists the admin fields and limits (title, 3 comparison names, up to 10 rows)', () => {
+  const t = SECTION_TYPES.compare;
+  assert.ok(t, 'compare section kind');
+  assert.match(t.desc, /다른 회사 이름 대신 범주로 적고, '최초'·'유일'과 성과 수치는 쓰지 않아요\./);
+  const by = Object.fromEntries(t.fields.map((f) => [f.key, f]));
+  assert.deepEqual(t.fields.map((f) => f.key), ['kicker', 'title', 'desc', 'colOurs', 'colB', 'colC', 'colD', 'rows', 'note']);
+  assert.equal(by.kicker.max, 40);
+  assert.equal(by.title.max, 120);
+  assert.equal(by.desc.max, 300);
+  for (const k of ['colOurs', 'colB', 'colC', 'colD']) assert.equal(by[k].max, 20, k);
+  assert.equal(by.note.max, 300);
+  assert.equal(by.rows.kind, 'list');
+  assert.equal(by.rows.maxItems, 10);
+  assert.deepEqual(by.rows.itemFields.map((f) => [f.key, f.max]), [['label', 20], ['ours', 40], ['b', 40], ['c', 40], ['d', 40]]);
+  assert.ok(by.rows.itemFields.every((f) => f.kind === 'text'));
+  const empty = emptySectionData('compare');
+  assert.deepEqual(empty.rows, []);
+  assert.equal(empty.colB, '');
+});
+
+test('compare: validateDoc accepts the seed comparison table and keeps every row', () => {
+  const v = validateDoc(structuredClone(DEFAULT_SITE_DOC));
+  assert.deepEqual(compareOf(v).data, compareOf(DEFAULT_SITE_DOC).data);
+  assert.equal(compareOf(v).data.rows.length, 7);
+});
+
+test('compare: validateDoc refuses 11 rows, a 21-character column name, and over-long cells (the message names the field)', () => {
+  const bad = (fn) => { const d = structuredClone(DEFAULT_SITE_DOC); fn(compareOf(d).data); return () => validateDoc(d); };
+  refuse(bad((c) => { c.rows = Array.from({ length: 11 }, (_, i) => aRow(i)); }), 'sections[why].data.rows');
+  assert.equal(validateDoc((() => { const d = structuredClone(DEFAULT_SITE_DOC); compareOf(d).data.rows = Array.from({ length: 10 }, (_, i) => aRow(i)); return d; })()).sections.find((s) => s.type === 'compare').data.rows.length, 10);
+  refuse(bad((c) => { c.colB = 'ㄱ'.repeat(21); }), 'sections[why].data.colB');
+  refuse(bad((c) => { c.colOurs = 'ㄱ'.repeat(21); }), 'sections[why].data.colOurs');
+  refuse(bad((c) => { c.rows[0].label = 'ㄱ'.repeat(21); }), 'rows[0].label');
+  refuse(bad((c) => { c.rows[1].ours = 'ㄱ'.repeat(41); }), 'rows[1].ours');
+  refuse(bad((c) => { c.note = 'ㄱ'.repeat(301); }), 'sections[why].data.note');
+  const d = structuredClone(DEFAULT_SITE_DOC);
+  compareOf(d).data.colC = 'ㄱ'.repeat(20);
+  assert.equal(compareOf(validateDoc(d)).data.colC.length, 20);
+});
+
+test('compare: a document saved before the comparison table existed (no compare section, no #why menu) is still accepted and drawn', () => {
+  const old = structuredClone(DEFAULT_SITE_DOC);
+  old.sections = old.sections.filter((s) => s.type !== 'compare');
+  old.menus = old.menus.filter((m) => m.href !== '#why');
+  const v = validateDoc(old);
+  assert.equal(v.sections.some((s) => s.type === 'compare'), false);
+  assert.match(renderSite(v, {}).main, /id="about"/);
+});
+
+test('compare: a draft with an edited comparison table is saved, shows in the draft and stays out of the published page until approved', async () => {
+  const db = await seeded();
+  const doc = getDraft(db).doc;
+  compareOf(doc).data.title = '고친 비교표 제목';
+  saveDraft(db, EDITOR.id, doc, FIXED_NOW);
+  assert.equal(compareOf(getDraft(db).doc).data.title, '고친 비교표 제목');
+  assert.notEqual(compareOf(getPublished(db).doc).data.title, '고친 비교표 제목');
+  assert.ok(diffDocs(getPublished(db).doc, getDraft(db).doc).includes('sections[why].data.title'));
 });

@@ -62,6 +62,32 @@ function hero(s, ctx) {
   </section>`;
 }
 
+// 비교표: 진짜 <table> 입니다. 이름이 빈 비교 칸은 머리와 몸통에서 함께 빼고, 항목 이름이 빈 줄은 건너뜁니다.
+// 비교 칸이 하나도 없거나 줄이 하나도 없으면 표 없이 제목과 안내만 그립니다.
+// role 속성은 좁은 화면에서 CSS 로 표를 카드 모양으로 바꿔도 화면 읽기 프로그램이 표로 읽도록 명시한 것입니다.
+function compare(s, ctx = {}) {
+  const d = s.data;
+  const t = (v) => String(v ?? '').trim();
+  const ours = t(d.colOurs) || t(ctx.siteName) || '썸바다';
+  const cols = [['b', t(d.colB)], ['c', t(d.colC)], ['d', t(d.colD)]].filter(([, name]) => name);
+  const rows = (Array.isArray(d.rows) ? d.rows : []).filter((r) => t(r?.label));
+  const caption = String(d.title || '').replace(/\*/g, '').replace(/\s*\r?\n\s*/g, ' ').trim();
+  const table = cols.length && rows.length
+    ? `<div class="compare-wrap"><table class="compare" role="table">
+          <caption class="sr-only">${e(caption)}</caption>
+          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">항목</th><th scope="col" role="columnheader" class="compare-ours">${e(ours)}</th>${cols.map(([, name]) => `<th scope="col" role="columnheader">${e(name)}</th>`).join('')}</tr></thead>
+          <tbody role="rowgroup">${rows.map((r) => `<tr role="row"><th scope="row" role="rowheader">${e(r.label)}</th><td role="cell" class="compare-ours" data-label="${e(ours)}">${e(r.ours)}</td>${cols.map(([k, name]) => `<td role="cell" data-label="${e(name)}">${e(r[k])}</td>`).join('')}</tr>`).join('')}</tbody>
+        </table></div>`
+    : '';
+  return `<section class="section section-tint" id="${e(s.id)}">
+    <div class="container">
+      ${sectionHead(d)}
+      ${table}
+      ${d.note ? `<p class="compare-note">${e(d.note)}</p>` : ''}
+    </div>
+  </section>`;
+}
+
 function about(s) {
   const d = s.data;
   return `<section class="section section-dark" id="${e(s.id)}">
@@ -208,7 +234,7 @@ function contact(s, ctx) {
   </section>`;
 }
 
-const RENDERERS = { topbar, hero, about, steps, tracks, highlight, marquee, voices, notice, faq, contact };
+const RENDERERS = { topbar, hero, compare, about, steps, tracks, highlight, marquee, voices, notice, faq, contact };
 
 export function renderSection(section, ctx = {}) {
   const fn = RENDERERS[section?.type];
@@ -292,7 +318,7 @@ function pricingBlock(pricing) {
 
 /** 전체 화면: { header, main, footer, float }. ctx.pricing 이 있으면 요금 안내를 첫 FAQ·문의 섹션 앞에 (둘 다 없으면 맨 끝에) 넣는다. */
 export function renderSite(doc, ctx = {}) {
-  const c = { ...ctx, page: ctx.page || 'home', logo: doc.settings?.logo || LOGO_FALLBACK };
+  const c = { ...ctx, page: ctx.page || 'home', logo: doc.settings?.logo || LOGO_FALLBACK, siteName: doc.settings?.siteName };
   const shown = (doc.sections || []).filter((s) => s.visible !== false && s.type !== 'topbar');
   const parts = shown.map((s) => renderSection(s, c));
   const pricing = pricingBlock(c.pricing);

@@ -34,7 +34,7 @@ async function setup() {
   createMatch(db, a, c, T0);
   press(db, findMatch(db, a, c), a, T0);
   const full = buildBackup(db, { includeMembers: true, uploadsDir: dirs.uploadsDir }, T0);
-  const state = () => JSON.stringify([rows(db, 'connections'), rows(db, 'connection_payments'), rows(db, 'users').length, rows(db, 'matches').length, rows(db, 'venues').length]);
+  const state = () => JSON.stringify(['connections', 'connection_payments', 'users', 'matches', 'venues'].map((t) => rows(db, t)));
   return { db, ...dirs, full, state };
 }
 

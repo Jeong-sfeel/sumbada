@@ -155,6 +155,17 @@ async function main() {
     expect(html.includes('<title>썸바다') && html.includes('html:root{--accent:'), '제목 또는 테마 주입 없음');
     expect(html.includes('class="hero"'), '첫 화면 미리 그리기 없음');
   });
+  await step('홈페이지에 비교표(id="why"·<table)와 메뉴 #why 가 있음', async () => {
+    const html = await (await fetch(base)).text();
+    expect(html.includes('id="why"'), '비교표 구역(id="why") 없음');
+    // id="why" 구역의 시작부터 그 구역이 닫히는 </section> 까지 안에 비교표가 있어야 한다 (구역 안에 다른 section 은 없다. 페이지 다른 곳의 표는 세지 않는다)
+    const start = html.indexOf('id="why"');
+    const next = html.indexOf('</section>', start);
+    const whySection = html.slice(start, next === -1 ? undefined : next);
+    expect(/<table class="compare"/.test(whySection), 'id="why" 구역 안에 비교표(<table class="compare") 없음');
+    expect(/<a href="#why">왜 썸바다\?<\/a>/.test(html), '메뉴에 왜 썸바다? (#why) 없음');
+    expect(html.indexOf('id="why"') > html.indexOf('class="hero"') && html.indexOf('id="why"') < html.indexOf('id="about"'), '비교표가 첫 화면 바로 다음에 있지 않음');
+  });
   await step('휴대폰 인증번호 요청 (데모 코드)', async () => {
     const r = await u.json('POST', '/api/auth/request-code', { target: phone, purpose: 'phone' });
     expect(/^\d{6}$/.test(r.body.demoCode), JSON.stringify(r.body));
@@ -297,6 +308,21 @@ async function main() {
     expect(none.status === 400, `확인값 없는 취소가 ${none.status}`);
     const ok = await editor.json('POST', '/api/admin/content/cancel', { requestHash: q.body.requestHash });
     expect(ok.status === 200, `확인값을 보낸 취소가 ${ok.status}`);
+  });
+  await step('편집자가 비교표를 고쳐 저장 → 초안 미리보기에 나오고 공개 홈페이지에는 없음', async () => {
+    const c = await editor.json('GET', '/api/admin/content');
+    const doc = c.body.draft.doc;
+    const data = doc.sections.find((x) => x.type === 'compare')?.data;
+    expect(data, '초안에 비교표 섹션이 없음');
+    data.title = 'E2E로 바꾼 비교표 제목';
+    data.rows[0].ours = 'E2E 우리 칸 내용';
+    const r = await editor.json('PUT', '/api/admin/content/draft', { doc, baseUpdatedAt: c.body.draft.updatedAt });
+    expect(r.status === 200 && r.body.diff.includes('sections[why].data.title'), JSON.stringify(r.body).slice(0, 200));
+    const pre = (await editor.json('GET', '/api/site?preview=draft')).body;
+    const mine = pre.doc.sections.find((x) => x.type === 'compare')?.data;
+    expect(mine?.title === 'E2E로 바꾼 비교표 제목' && mine.rows[0].ours === 'E2E 우리 칸 내용', '초안 미리보기에 고친 비교표가 없음');
+    const html = await (await fetch(base)).text();
+    expect(!html.includes('E2E로 바꾼 비교표 제목') && !html.includes('E2E 우리 칸 내용'), '저장만 한 초안이 공개 홈페이지에 나옴');
   });
   await step('백업 JSON 내려받기 (관리자 계정 미포함)', async () => {
     const r = await owner.json('GET', '/api/admin/backup?members=1');

@@ -10,6 +10,7 @@ import { AdminPasswordError } from './auth/admin-password-policy.js';
 import { createAgent } from './ai/agent.js';
 import { HttpError } from './lib/http.js';
 import { isImageName } from './lib/image-names.js';
+import { createLimits } from './lib/rate-limit.js';
 import { loadUser, loadAdmin } from './auth/middleware.js';
 import { can } from './auth/roles.js';
 import { pagesRouter } from './routes/pages.js';
@@ -45,7 +46,7 @@ export async function createApp(opts = {}) {
   const app = express();
   app.disable('x-powered-by');
   if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1); // Nginx·Render 등 프록시 뒤에서 실제 접속 IP를 감사 로그에 남기기
-  app.locals.ctx = { db, agent, now, delayMs: opts.delayMs ?? cfg.demoResponseDelayMs, uploadsDir, backupsDir, timers,
+  app.locals.ctx = { db, agent, now, delayMs: opts.delayMs ?? cfg.demoResponseDelayMs, uploadsDir, backupsDir, timers, limits: createLimits(),
     ...(opts.rejectedPasswordHashes ? { rejectedPasswordHashes: opts.rejectedPasswordHashes } : {}) };
 
   app.use((req, res, next) => {

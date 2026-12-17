@@ -89,9 +89,15 @@ const PAIRS = [
   ['--accent-on-dark', '--dark', 4.5, '어두운 구역 kicker·바닥글 링크 hover'],
   ['--accent-on-dark', '--ink', 4.5, '띠 배너 링크'],
   ['--muted-2', '--bg', 3, '장식 점·끌기 손잡이 (글자 아님, 그래픽 3:1)'],
+  ['--accent-on-dark', '--dark-card', 3, '어두운 카드 안의 큰 번호 (40px 굵은 글자, 큰 글자 3:1)'],
+  ['--text-inverse', '--dark-card', 4.5, '어두운 카드 제목'],
+  ['--ink-2', '--accent-sky', 4.5, '히어로 본문·숫자 칸 설명 (하늘색 띠 위)'],
+  ['--accent', '--accent-sky', 3, '히어로 제목 강조 (50px 굵은 큰 글자, 큰 글자 3:1)'],
+  ['--ink', '--accent-wash', 4.5, '비교표 글자/바탕 (강조 칸)'],
+  ['--ink-2', '--tint', 4.5, '비교표 글자/바탕 (연한 바탕 칸)'],
 ];
 
-test('기본 토큰: CSS 가 실제로 쓰는 글자/바탕 조합이 모두 WCAG AA 대비를 넘는다', () => {
+test('기본 토큰: 목록(PAIRS)에 적어 둔 글자/바탕 조합이 모두 WCAG AA 대비를 넘는다', () => {
   const fails = [];
   for (const [fg, bg, min, where] of PAIRS) {
     const r = contrastRatio(tok(fg), tok(bg));
@@ -101,13 +107,21 @@ test('기본 토큰: CSS 가 실제로 쓰는 글자/바탕 조합이 모두 WCA
 });
 
 test('강조색 계열 토큰은 강조색에서 파생되어 관리자 색 변경을 따라간다', () => {
-  for (const name of ['--accent-strong', '--accent-wash', '--accent-on-dark']) assert.match(TOKENS[name], /var\(--accent\)/, name);
+  for (const name of ['--accent-strong', '--accent-wash', '--accent-on-dark', '--accent-sky']) assert.match(TOKENS[name], /var\(--accent\)/, name);
   // theme.js 의 계산이 tokens.css 의 color-mix 와 같은 값을 낸다 (관리자 경고가 실제 화면과 맞도록)
   const d = T.derivedColors(DEFAULT_THEME.accent);
   assert.equal(d.accentStrong, tok('--accent-strong'));
   assert.equal(d.accentWash, tok('--accent-wash'));
   assert.equal(d.accentOnDark, tok('--accent-on-dark'));
   assert.equal(T.FIXED_COLORS?.muted, tok('--muted'));
+});
+
+test('--accent-sky: 강조색과 옅은 강조색을 14% : 86% 로 섞은 값이라 관리자가 색을 바꿔도 따라간다 (서버의 <style id="theme"> 에는 넣지 않는다)', () => {
+  assert.equal(TOKENS['--accent-sky'], 'color-mix(in srgb, var(--accent) 14%, var(--accent-soft))');
+  assert.equal(tok('--accent-sky'), T.mixHex(DEFAULT_THEME.accent, DEFAULT_THEME.accentSoft, 0.14));
+  assert.equal(tok('--accent-sky'), '#C1DFF1');
+  // tokens.css 와 서버의 덮어쓰기는 같은 요소(:root)라서 파생 토큰은 덮어쓴 --accent 를 그대로 읽는다. 그래서 덮어쓰는 목록에는 파생 토큰이 없다.
+  assert.ok(!Object.keys(themeVars({})).some((k) => /sky|strong|wash|on-dark/.test(k)));
 });
 
 test('작은 글자는 장식용 --muted-2 를 쓰지 않는다 (끌기 손잡이 같은 그래픽만)', () => {
@@ -120,17 +134,57 @@ test('옅은 강조색 바탕 위 글자는 --accent 대신 --accent-strong 을 
   assert.deepEqual(bad, []);
 });
 
-test('기본 테마 값이 tokens.css · 시드 문서 · theme.js 에서 모두 같다', () => {
+test('기본 색은 하늘 파랑 다섯 색이다', () => {
+  assert.deepEqual(DEFAULT_THEME, { accent: '#0369A1', accentSoft: '#E0F2FE', ink: '#0B1220', tint: '#F3F9FD', dark: '#06131F' });
+});
+
+test('어두운 구역의 카드·선·글자 토큰은 남색 계열 고정값이다', () => {
+  assert.deepEqual(
+    ['--dark-card', '--dark-line', '--dark-line-strong', '--dark-text', '--dark-ink'].map((k) => TOKENS[k]),
+    ['#0F2233', '#1B3247', '#2E4A63', '#A9BCCD', '#C9D6E2'],
+  );
+});
+
+test('옛 기본 색(레드)과 옛 어두운 토큰 값 아홉 개가 public/ 의 화면 파일에 남아 있지 않다', () => {
+  const OLD = ['#CF352C', '#FDEDEC', '#111111', '#F7F7F8', '#141414', '#222225', '#2F2F34', '#45454C', '#D4D4D9'];
+  const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : /\.(css|js|html)$/.test(e.name) ? [join(dir, e.name)] : []));
+  const hits = [];
+  for (const f of files(join(ROOT, 'public'))) {
+    const src = read(f).toUpperCase();
+    for (const c of OLD) if (src.includes(c)) hits.push(`${f.slice(ROOT.length + 1)}: ${c}`);
+  }
+  assert.deepEqual(hits, []);
+});
+
+test('차트 색: 기본값보다 큰 막대는 강조색, 작은 막대는 --series-2 (파랑끼리 겹치지 않게). 마이페이지 범례 점도 같은 토큰', () => {
+  const charts = read(join(ROOT, 'public', 'assets', 'js', 'app', 'charts.js'));
+  assert.ok(charts.includes('(v >= 1 ? accent : SERIES[1])'), '덜 중요 막대는 SERIES[1] (--series-2)');
+  assert.ok(!charts.includes('(v >= 1 ? accent : SERIES[0])'));
+  assert.equal(TOKENS['--series-2'], '#EB6834');
+  const fb = (name) => new RegExp(`${name}: '(#[0-9A-Fa-f]{6})'`).exec(charts)?.[1];
+  assert.equal(fb('accent'), tok('--accent'), 'FALLBACK.accent');
+  assert.equal(fb('tip'), tok('--ink'), 'FALLBACK.tip');
+  const me = read(join(ROOT, 'public', 'assets', 'js', 'app', 'pages', 'me.js'));
+  assert.ok(/<i style="background:var\(--series-2\)"><\/i>기준\(1\.0\)보다 덜 중요하게/.test(me), '덜 중요 범례 점');
+  assert.ok(/<i style="background:var\(--accent\)"><\/i>기준\(1\.0\)보다 더 중요하게/.test(me), '더 중요 범례 점');
+  assert.ok(!me.includes('var(--series-1)'));
+});
+
+test('기본 테마 값이 tokens.css 와 theme.js 에서 같다', () => {
   assert.equal(DEFAULT_THEME.accent, tok('--accent'));
   assert.equal(DEFAULT_THEME.accentSoft, tok('--accent-soft'));
   assert.equal(DEFAULT_THEME.ink, tok('--ink'));
   assert.equal(DEFAULT_THEME.tint, tok('--tint'));
   assert.equal(DEFAULT_THEME.dark, tok('--dark'));
+});
+
+test('기본 테마 값이 시드 문서에서도 같다 (색 다섯 개)', () => {
   assert.deepEqual(DEFAULT_SITE_DOC.settings.theme, DEFAULT_THEME);
 });
 
 test('관리자 색 검사: 기본값은 통과, 예전 코랄·흐린 색은 경고 (4.5:1 기준)', () => {
   assert.deepEqual(T.themeWarnings(DEFAULT_THEME), []);
+  assert.deepEqual(T.derivedColors(DEFAULT_THEME.accent), { accentStrong: '#035A8A', accentWash: '#EDF4F8', accentOnDark: '#3587B4' });
   assert.ok(T.themeWarnings({ ...DEFAULT_THEME, accent: '#E8453C' }).includes('accent'), '흰 글자 3.93:1 인 예전 기본값은 경고');
   assert.ok(T.themeWarnings({ ...DEFAULT_THEME, accentSoft: '#F2B8B3' }).includes('accentSoft'), '진한 강조 글자가 안 읽히는 옅은 색은 경고');
   assert.ok(T.themeWarnings({ ...DEFAULT_THEME, tint: '#D8D8DC' }).includes('tint'), '설명 글자가 안 읽히는 회색 바탕은 경고');
@@ -143,7 +197,7 @@ test('관리자 색 검사: 기본값은 통과, 예전 코랄·흐린 색은 �
 });
 
 // ------------------------------------------------------------------ 2. 글자 크기
-test('글자 크기: 단계 토큰(--fs-*)이 rem 으로 정의되고, 화면 전체가 관리자 기본 크기를 따른다', () => {
+test('글자 크기: 단계 토큰(--fs-*)이 rem 으로 정의되고, html 의 글자 크기가 관리자 기본 크기(--base-scale)를 따른다', () => {
   const fs = Object.entries(TOKENS).filter(([k]) => k.startsWith('--fs-'));
   assert.ok(fs.length >= 10, `--fs-* 토큰 ${fs.length}개`);
   for (const [k, v] of fs) assert.match(v, /^\d*\.?\d+rem$/, `${k}: ${v}`);
@@ -154,7 +208,7 @@ test('글자 크기: 단계 토큰(--fs-*)이 rem 으로 정의되고, 화면 �
   assert.equal(themeVars({})['--base-scale'], '1');
 });
 
-test('글자 크기: CSS 의 모든 font-size 는 --fs-* 토큰을 쓴다 (px 직접 표기 없음)', () => {
+test('글자 크기: html 규칙과 inherit 을 뺀 CSS 의 font-size 는 --fs-* 토큰을 쓴다 (px 직접 표기 없음)', () => {
   const bad = ALL_RULES.filter((r) => r.sel !== 'html').flatMap((r) => r.decls.filter(([p, v]) => p === 'font-size' && v !== 'inherit' && !v.includes('var(--fs-')).map(([, v]) => `${r.file}: ${r.sel} → ${v}`));
   assert.deepEqual(bad, []);
 });
@@ -211,7 +265,7 @@ test('상태: 입력칸·스위치의 비활성(disabled) 모양이 정의되어
   assert.match(sels, /\.switch input:disabled \+ span/);
 });
 
-test('문서: docs/DESIGN_SYSTEM.md 가 모든 토큰과 컴포넌트 변형을 설명한다', () => {
+test('문서: docs/DESIGN_SYSTEM.md 에 모든 토큰 이름과 base.css 의 컴포넌트 변형 이름이 나온다', () => {
   const p = join(ROOT, 'docs', 'DESIGN_SYSTEM.md');
   assert.ok(existsSync(p), 'docs/DESIGN_SYSTEM.md 가 없어요');
   const doc = read(p);

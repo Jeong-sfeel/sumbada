@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DEFAULT_SITE_DOC } from '../server/seed/site-content.js';
 import { DEFAULT_POSTS } from '../server/seed/posts.js';
+import { buildVenues } from '../server/seed/venues.js';
 import { THEME_RULES } from '../public/shared/theme.js';
 
 const root = join(import.meta.dirname, '..');
@@ -146,7 +147,7 @@ test('4c-2: restoring a post revision says a published post stays published (and
 });
 
 test('4c-3: the verified badge is only a sign that the code sent to that address was typed in (no "trustworthy" claim anywhere)', () => {
-  assert.equal(tile('학교·직장 배지').detail, '학교나 회사 이메일로 인증하면 프로필에 인증 배지가 붙어요. 이메일 주소 자체는 공개되지 않아요. (데모 버전에서는 인증번호가 화면에 표시될 수 있어서 배지는 참고용이에요.)');
+  assert.equal(tile('학교·직장 배지').detail, '학교나 회사 이메일로 인증하면 프로필에 인증 배지가 붙어요. 이메일 주소 자체는 공개되지 않아요. (데모 버전에서는 인증번호가 화면에 표시될 수 있어서 배지는 참고용이에요. 데모 프로필의 배지는 예시예요.)');
   assert.ok(!read('server/services/explain.js').includes('믿을 수 있는'));
   for (const f of ['server/seed/site-content.js', 'public/assets/js/auth/signup.js', 'server/services/explain.js']) none(read(f), ['믿을 수 있는', '확인된 프로필', '검증된'], f);
 });
@@ -258,9 +259,9 @@ test('4c-19: the Busan FAQ tells the signup birth-year range is the operator\'s 
   assert.ok(faq.a.endsWith('가입할 수 있는 출생연도는 운영자가 정해요 (기본 1996~2007년생).'), faq.a);
 });
 
-test('4c-20: the homepage says 바다 coordinates, not "AI coordinates"', () => {
-  assert.ok(homepageText().includes('일정·장소를 바다가 조율'));
-  none(homepageText(), ['일정·장소를 AI가 조율'], 'DEFAULT_SITE_DOC');
+test('4c-20: the homepage says 바다 proposes the time and place (not "AI coordinates"); the member sees it as a proposal, not a booking', () => {
+  assert.ok(homepageText().includes('겹치는 시간·중간 장소를 바다가 제안'));
+  none(homepageText(), ['일정·장소를 AI가 조율', '일정·장소를 바다가 조율', 'AI가 조율'], 'DEFAULT_SITE_DOC');
 });
 
 test('[11c-D1][소스 확인] interview.js: the finished-interview note says the intro can be edited on the my page, without "언제든" (a suspended member cannot)', () => {
@@ -302,4 +303,92 @@ test('[12-U2][소스 확인] backup.js restore confirmation: the text is exactly
   const src = read('public/assets/js/admin/pages/backup.js');
   assert.ok(src.includes('홈페이지·게시글·설정(회원 포함 백업이면 회원 정보까지)이 이 파일 내용으로 바뀌어요. 직전 상태는 자동으로 백업돼요 (이미지 합계가 50MB 를 넘으면 그 백업에 이미지 파일은 빠져요).'));
   assert.ok(!src.includes('만남 장소·미디어 목록'), '모두 나열한다는 약속이 되는 넓힌 목록은 쓰지 않아요');
+});
+
+// ----- 홈페이지 문구 지킴이: 사실과 달랐던 말·다른 회사 이름·과장은 시드와 렌더러에 다시 들어오지 않는다 -----
+const GUARDED = ['server/seed/site-content.js', 'public/assets/js/site/render.js', 'public/assets/js/app/pages/me.js', 'public/assets/js/app/charts.js'];
+const FORBIDDEN = ['본인인증', '등록 어시스트', '정확해지', '끝까지 챙겨', '바다가 먼저 읽어요', 'AI가 조율', '두 사람이 모두 확정', '처음엔 모두 1.0', '최초', '유일', '송정'];
+const COMPANY_NAMES = ['위피', '틴더', 'Tinder', '글램', '너랑나랑', '정오의데이트', '스카이피플', '아만다', '연픽', '커피한잔', '비긴즈', '스위터', '커피팅', 'Known', 'Amata', 'Ditto', 'Sitch', 'Hinge', 'Bumble', 'HAEVN', 'Breeze', 'Facebook', '듀오', '설렘온', '모라 부산'];
+
+test('the homepage seed and the renderer never again say what the code does not do (old wording, company names, "first/only" claims)', () => {
+  for (const f of GUARDED) none(read(f), FORBIDDEN, f);
+  for (const f of GUARDED) none(read(f), COMPANY_NAMES, f);
+  none(homepageText(), FORBIDDEN, 'DEFAULT_SITE_DOC');
+  none(homepageText(), COMPANY_NAMES, 'DEFAULT_SITE_DOC');
+});
+
+test('the demo notices stay: the footer note, the example-review note, a dated comparison note, and the demo mark on our column and on the identity row', () => {
+  assert.ok(read('public/assets/js/site/render.js').includes('추천 상대에는 시연용 가상 데모 프로필이 섞여 있어요. 실제 가입한 회원도 추천될 수 있어요.'));
+  assert.match(DEFAULT_SITE_DOC.sections.find((x) => x.type === 'voices').data.note, /예시 후기입니다/);
+  const cmp = DEFAULT_SITE_DOC.sections.find((x) => x.type === 'compare').data;
+  assert.match(cmp.note, /2026년 12월/);
+  assert.match(cmp.colOurs, /\(데모\)/);
+  assert.ok(cmp.rows.find((r) => r.label === '신원 확인').ours.startsWith('데모'));
+});
+
+test('the changed sentences are in place: 제안 instead of 조율, the real sign-up and interview, venues chosen by the operator, 7 days', () => {
+  const text = homepageText();
+  for (const t of ['다른 앱과 뭐가 달라요?', '시연용 데모 프로필로 추천부터 약속까지 체험해 보세요.', '자기소개부터 추천, 첫 만남 약속 제안까지.', '쓸수록 내 취향에 맞춰지는 추천', '약속 제안', '공개 장소 제안', '7일 안에 겹치는', '운영자가 고른']) {
+    assert.ok(text.includes(t), t);
+  }
+  // 비교표 아래 안내는 다른 서비스가 하는 일을 말하는 글이라 '약속 조율' 이 들어 있다 (썸바다의 기능 이름이 아니다)
+  const ownText = JSON.stringify({ ...DEFAULT_SITE_DOC, sections: DEFAULT_SITE_DOC.sections.filter((x) => x.type !== 'compare') });
+  none(ownText, ['약속 조율', '만남 조율', '공개 장소 추천', '카페·식당을 추천', '사람이 많은 공개 장소만'], 'DEFAULT_SITE_DOC (비교표 제외)');
+  assert.deepEqual(DEFAULT_SITE_DOC.sections.find((x) => x.type === 'steps').data.items.map((i) => i.title).slice(3, 6), ['서로 마음 확인', '약속 제안', '만남']);
+  const markets = DEFAULT_SITE_DOC.sections.find((x) => x.type === 'marquee').data.items.split('\n');
+  assert.equal(markets.length, 15);
+  assert.ok(markets.includes('연산동') && !markets.some((m) => m.includes('송정') || m.includes('로터리')));
+});
+
+test('the place sentence says where the meeting place comes from, without "목록에서만" (the model\'s own wording next to the card is not limited to the list)', () => {
+  const tile = DEFAULT_SITE_DOC.sections.find((x) => x.type === 'tracks').data.bTiles.find((t) => t.title === '공개 장소 제안');
+  assert.equal(tile.detail, '약속 장소는 운영자가 고른 번화가·대학가·해변 같은 공개 장소 목록에서 골라요.');
+  none(homepageText(), ['목록에서만'], 'DEFAULT_SITE_DOC');
+  for (const f of ['README.md', 'docs/REFERENCE.md', 'docs/ADMIN_GUIDE.md', 'server/seed/site-content.js', 'public/assets/js/site/render.js']) none(read(f), ['목록에서만'], f);
+});
+
+test('every name on the homepage marquee and the hero place chips is a place of the place seed, or the first part of one', () => {
+  const venueNames = buildVenues().map((v) => v.name);
+  const sections = DEFAULT_SITE_DOC.sections;
+  const marquee = sections.find((x) => x.type === 'marquee').data.items.split('\n');
+  const chips = sections.find((x) => x.type === 'hero').data.panelGroups.find((g) => g.title === '부산 만남 스팟').chips.split('\n');
+  assert.ok(marquee.length > 0 && chips.length > 0);
+  for (const [where, names] of [['marquee', marquee], ['hero chips', chips]]) {
+    for (const n of names) {
+      assert.ok(n.trim() !== '', `${where}: empty name`);
+      assert.ok(venueNames.some((v) => v === n || v.startsWith(n)), `${where}: "${n}" is not a place name (or its first part) in server/seed/venues.js`);
+    }
+  }
+});
+
+test('comments and docs do not point at a tool file that is not in the repository', () => {
+  const old = ['validate', 'palette'].join('_');
+  for (const f of ['public/assets/css/tokens.css', 'public/assets/js/app/charts.js', 'docs/DESIGN_SYSTEM.md', 'docs/REFERENCE.md', 'README.md']) none(read(f), [old], f);
+});
+
+test('the admin guide gives the id rule of an added section as the code has it: the type name, then -2, -3 when that id is already taken', () => {
+  const guide = read('docs/ADMIN_GUIDE.md');
+  none(guide, ['`#compare` 예요. 메뉴에 연결하려면 링크를 `#compare` 로 쓰고'], 'docs/ADMIN_GUIDE.md');
+  assert.ok(guide.includes('`#compare-2`'), 'the guide shows the second-add form');
+  // 코드의 규칙: 같은 id 가 이미 있을 때만 -2 부터 비어 있는 가장 작은 번호
+  const code = read('public/assets/js/admin/pages/content.js');
+  assert.ok(code.includes('let n = 2;') && code.includes('while (doc.sections.some((s) => s.id === `${type}-${n}`)) n++;') && code.includes('doc.sections.some((s) => s.id === type) ? `${type}-${n}` : type'));
+});
+
+test('the FAQ: the first question is the comparison question, and the appointment answer follows the real flow (the one who asks is confirmed, the partner confirms)', () => {
+  const items = DEFAULT_SITE_DOC.sections.find((x) => x.type === 'faq').data.items;
+  assert.equal(items[0].q, '다른 소개팅 앱과 무엇이 다른가요?');
+  assert.ok(items[0].a.includes('[왜 썸바다?]'));
+  const place = items.find((i) => i.q === '약속 장소는 어떻게 정하나요?').a;
+  assert.ok(place.includes('[바다에게 약속 잡아 달라기]'), '대화방의 단추 이름');
+  assert.ok(read('public/assets/js/app/pages/chat.js').includes('바다에게 약속 잡아 달라기'), '그 단추가 실제 화면에 있다');
+  assert.ok(place.includes('부탁한 사람은') && place.includes('상대가 확정하면 약속이 잡혀요.'));
+});
+
+test('"가입부터 … 바다가" 꼴은 쓰지 않는다: 가입 화면은 바다가 돕지 않고, 바다는 가입 뒤 인터뷰부터 한다 (시드·렌더러·README·참고 문서)', () => {
+  const sign = /가입부터[^.\n]{0,24}(바다가|바다의)|가입부터[^.\n]{0,40}(챙겨|챙기는|이끌)/;
+  for (const f of ['server/seed/site-content.js', 'public/assets/js/site/render.js', 'README.md', 'docs/REFERENCE.md']) assert.ok(!sign.test(read(f)), f);
+  const tracks = DEFAULT_SITE_DOC.sections.find((x) => x.type === 'tracks').data;
+  assert.equal(tracks.aDesc, '프로필 완성부터 약속 제안까지 바다가 돕는 일');
+  assert.ok(!/가입부터/.test(JSON.stringify(DEFAULT_SITE_DOC.sections.find((x) => x.type === 'steps').data.title)));
 });

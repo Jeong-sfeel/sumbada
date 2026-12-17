@@ -44,7 +44,7 @@ test('home shell injects published theme and title', async () => {
   const { base, close } = await startApp();
   try {
     const html = await (await fetch(`${base}/`)).text();
-    assert.match(html, /--accent:#CF352C/);
+    assert.match(html, /--accent:#0369A1/);
     assert.match(html, /<title>썸바다/);
     const board = await fetch(`${base}/board`);
     assert.equal(board.status, 200);

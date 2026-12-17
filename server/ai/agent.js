@@ -177,9 +177,13 @@ export function createAgent({ db, apiKey = '', model = '', client = null } = {})
           result = basic;
         } else {
           const places = [...seenPlaces.values()];
+          const chosen = { slotKey: proposal.slot_key, venueId: proposal.venue_id };
+          // 모델이 쓴 문장에 고른 장소의 이름이 없으면 (비었거나 다른 장소를 말하면) 그 글 대신 기본 문장을 쓴다.
+          const said = clip(proposal.message, 300);
+          const named = said && said.includes(seenPlaces.get(proposal.venue_id).name);
           result = {
             proposal: { slotKey: proposal.slot_key, venueId: proposal.venue_id },
-            message: clip(proposal.message, 300) || fb.coordinateMessage({ slots: basic.slots, places, chosen: { slotKey: proposal.slot_key, venueId: proposal.venue_id } }),
+            message: named ? said : fb.coordinateMessage({ slots: basic.slots, places, chosen }),
             slots: basic.slots, places, mode: 'claude', venueCheck: seenVenues.get(proposal.venue_id) ?? null,
           };
         }

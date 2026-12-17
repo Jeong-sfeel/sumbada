@@ -23,8 +23,8 @@ test('seed inserts fictional data once', async () => {
   assert.equal(db.prepare("select count(*) c from posts where status='published'").get().c, 3);
   assert.equal(db.prepare('select count(*) c from pref_weights').get().c, 40);
   const doc = JSON.parse(db.prepare('select doc from content_versions where version_no=1').get().doc);
-  assert.deepEqual(doc.sections.map((s) => s.type), ['topbar', 'hero', 'about', 'steps', 'tracks', 'highlight', 'marquee', 'voices', 'notice', 'faq', 'contact']);
-  assert.equal(doc.settings.theme.accent, '#CF352C');
+  assert.deepEqual(doc.sections.map((s) => s.type), ['topbar', 'hero', 'compare', 'about', 'steps', 'tracks', 'highlight', 'marquee', 'voices', 'notice', 'faq', 'contact']);
+  assert.deepEqual(doc.settings.theme, { accent: '#0369A1', accentSoft: '#E0F2FE', ink: '#0B1220', tint: '#F3F9FD', dark: '#06131F' });
   assert.equal(doc.settings.siteName, '썸바다');
   assert.equal(doc.footer.credit, 'by AI4AX');
 });
@@ -77,11 +77,35 @@ test('labels', () => {
 });
 
 test('homepage seed text matches the real signup and the real retention promise', async () => {
-  const about = DEFAULT_SITE_DOC.sections.find((s) => s.type === 'about').data.cards.find((c) => c.title === '등록 어시스트');
-  assert.equal(about.items, '단계별 가입·휴대폰 인증 안내\n빠뜨린 항목은 바로 알려 줌\n부산 활동 지역 선택');
-  const tracks = DEFAULT_SITE_DOC.sections.find((s) => s.type === 'tracks').data.aTiles.find((t) => t.title === '등록 어시스트');
-  assert.equal(tracks.sub, '단계별 가입 안내');
-  assert.equal(tracks.detail, '휴대폰 인증부터 기본 정보까지 한 단계씩 안내해요. 빠뜨린 항목이 있으면 바로 알려 줘요. 가입을 마치면 바다가 인터뷰로 프로필 채우기를 도와요.');
+  const about = DEFAULT_SITE_DOC.sections.find((s) => s.type === 'about').data.cards.find((c) => c.title === '가입·프로필 완성');
+  assert.equal(about.items, '4단계로 간단한 가입\n가입 후 바다의 13가지 질문\n부산 활동 지역 선택');
+  const tracks = DEFAULT_SITE_DOC.sections.find((s) => s.type === 'tracks').data.aTiles.find((t) => t.title === '가입·프로필 완성');
+  assert.equal(tracks.sub, '4단계 가입 + 13가지 질문');
+  assert.equal(tracks.detail, '가입은 휴대폰 번호 확인부터 비밀번호까지 4단계 화면으로 끝나요. 가입 후에는 바다가 채팅으로 13가지 질문을 하며 성향·관심사·연애관을 채워요.');
   const contact = DEFAULT_SITE_DOC.sections.find((s) => s.type === 'contact').data;
   assert.equal(contact.privacyNote, '문의 답변을 위해 이름과 연락처를 받으며, 처리 후 1년이 지나면 지웁니다. 그 전에 만든 서버 백업 파일에는 사본이 남을 수 있어요.');
+});
+
+test('the comparison table seed: section right after the hero, our column marked as demo, seven rows, a dated note, no company names', () => {
+  const sec = DEFAULT_SITE_DOC.sections.find((x) => x.type === 'compare');
+  assert.equal(sec.id, 'why');
+  assert.equal(DEFAULT_SITE_DOC.sections[2].id, 'why');
+  const d = sec.data;
+  assert.equal(d.kicker, 'WHY SUMBADA');
+  assert.equal(d.title, '넘기는 소개팅과\n*무엇이 다른가요?*');
+  assert.equal(d.desc, '많은 앱은 여러 명을 넘기게 하고, 약속은 두 사람에게 맡겨요. 썸바다는 하루 한 명을 이유와 함께 소개하고, 만날 시간과 장소까지 제안해요.');
+  assert.deepEqual([d.colOurs, d.colB, d.colC, d.colD], ['썸바다 (데모)', '국내 스와이프·탐색형', '국내 인증·전용형', '사람 주선·오프라인']);
+  assert.deepEqual(d.rows.map((r) => r.label), ['추천 방식', '추천 이유', '자기소개', '약속 잡기', '지역', '취향 변화 공개', '신원 확인']);
+  assert.deepEqual(d.rows.find((r) => r.label === '추천 이유'), { label: '추천 이유', ours: '일치도와 이유 최대 3가지', b: '궁합 표시 일부', c: '한 줄 소개 수준', d: '매니저가 말로 설명' });
+  assert.equal(d.rows.find((r) => r.label === '신원 확인').ours, '데모: 모의 인증');
+  assert.match(d.note, /2026년 12월/);
+  assert.ok(d.rows.every((r) => [...r.label].length <= 20 && [r.ours, r.b, r.c, r.d].every((c) => c && [...c].length <= 40)));
+});
+
+test('the menu starts with 왜 썸바다? (#why, id m-why) and the hero second button goes to #why', () => {
+  assert.deepEqual(DEFAULT_SITE_DOC.menus[0], { id: 'm-why', label: '왜 썸바다?', href: '#why', newTab: false, visible: true });
+  assert.equal(DEFAULT_SITE_DOC.menus.length, 7);
+  const hero = DEFAULT_SITE_DOC.sections.find((x) => x.type === 'hero').data;
+  assert.equal(hero.secondaryLabel, '다른 앱과 뭐가 달라요?');
+  assert.equal(hero.secondaryHref, '#why');
 });

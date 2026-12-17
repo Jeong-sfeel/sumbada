@@ -31,7 +31,7 @@ npm start            # http://localhost:3000
 | `ADMIN_OWNER_PASSWORD` 등 4개 | (없음, 반드시 정함) | `.env` 에 직접 정한 값. **처음 실행할 때만** 쓰이는 관리자 초기 비밀번호. 영문·숫자·`-`·`_` 로 10자 이상 (`#`·공백·따옴표는 읽는 도구마다 다르게 읽어요). 처음 실행할 때(빈 DB) 비어 있으면 서버가 켜지지 않음 |
 | `DEMO_RESPONSE_DELAY_MS` | 3000 | 데모 상대 응답 지연 |
 | `COOKIE_SECURE` | 0 | HTTPS 로 서비스하면 **1** (로그인 쿠키를 HTTPS 에서만 보냄) |
-| `TRUST_PROXY` | 0 | Nginx·Render 같은 프록시 뒤라면 **1** (감사 로그에 실제 IP) |
+| `TRUST_PROXY` | 0 | Nginx·Render 같은 프록시 뒤라면 **1** (감사 로그에 실제 IP. 인증번호 요청의 IP 별 횟수 제한도 이 값에 기대요) |
 
 ## 3. 배포 전 체크리스트
 

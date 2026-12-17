@@ -1,8 +1,8 @@
 // 디자인 설정(색·글꼴) → CSS 변수. 서버(첫 화면 주입)와 브라우저(미리보기 즉시 반영)가 함께 씁니다.
 import { fontOf, FONT_FALLBACK } from './sections.js';
 
-// 기본 강조색 #CF352C: 흰 글자·연한 회색·아주 옅은 강조 바탕 모두에서 4.5:1 을 넘는 가장 밝은 코랄 레드 (v3, 예전 #E8453C 는 3.93:1)
-export const DEFAULT_THEME = { accent: '#CF352C', accentSoft: '#FDEDEC', ink: '#111111', tint: '#F7F7F8', dark: '#141414' };
+// 기본 강조색 #0369A1 (하늘 파랑): 흰 글자·연한 바탕·아주 옅은 강조 바탕 모두에서 4.5:1 을 넘는다 (흰 글자 5.93:1). 예전 기본색은 레드였다.
+export const DEFAULT_THEME = { accent: '#0369A1', accentSoft: '#E0F2FE', ink: '#0B1220', tint: '#F3F9FD', dark: '#06131F' };
 export const isHexColor = (v) => typeof v === 'string' && /^#[0-9A-Fa-f]{6}$/.test(v);
 
 /** 관리자가 바꾸지 않는 색 (tokens.css 와 같은 값 — 테스트로 일치 확인) */
@@ -24,7 +24,7 @@ export function derivedColors(accent) {
 }
 
 /**
- * 관리자 [디자인] 색 검사. 색마다 화면에서 실제로 만나는 글자/바탕 조합 중 가장 낮은 대비를 봅니다.
+ * 관리자 [디자인] 색 검사. 색마다 아래 pairs 에 적어 둔 대표 글자/바탕 조합 중 가장 낮은 대비를 봅니다 (화면의 모든 조합은 아니에요).
  * 기준은 모두 4.5:1 (WCAG AA, 작은 글자). 경고만 하고 저장은 막지 않아요 — 예전 백업·버전 복원이 막히지 않도록.
  */
 export const THEME_RULES = [

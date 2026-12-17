@@ -15,5 +15,12 @@ test('the "서로 마음 확인" step says the chat happens on the site, without
 test('the FAQ answer about the meeting place starts from the chat room, without "매칭 후"', () => {
   const item = section('faq').data.items.find((x) => x.q === '약속 장소는 어떻게 정하나요?');
   assert.ok(item, 'the FAQ item exists');
-  assert.equal(item.a, '대화방에서 가능한 시간을 고르고 바다에게 요청하면, 두 사람의 활동 지역 중간쯤에 있는 공개 장소와 겹치는 시간을 제안해요. 두 사람이 모두 확정하면 약속이 잡혀요.');
+  assert.equal(item.a, '대화방에서 가능한 시간을 고르고 [바다에게 약속 잡아 달라기]를 누르면, 바다가 7일 안에 겹치는 시간과 두 활동 지역 중간쯤의 공개 장소를 제안해요. 부탁한 사람은 확정 표시가 되고, 상대가 확정하면 약속이 잡혀요.');
+});
+
+test('no sentence in the default homepage says the chat or the appointment starts right after matching (the fee can lock the room first)', () => {
+  const text = JSON.stringify(DEFAULT_SITE_DOC);
+  for (const phrase of ['매칭 후', '매칭 뒤', '매칭되면', '매칭이 되면', '매칭 직후']) assert.ok(!text.includes(phrase), phrase);
+  const first = section('faq').data.items[0];
+  assert.ok(!/매칭/.test(first.a), first.a);
 });

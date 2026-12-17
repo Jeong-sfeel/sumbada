@@ -2,7 +2,7 @@
 // 거절 (400, 연결·장부·회원·매칭 줄은 그대로): 장부가 연결 줄에서 계산한 장부와 다름, 견적 금액이 0 이상의 정수가 아님 또는 free 인데 0 이 아님,
 // waiting 줄에서 누른 쪽의 견적 (종류·금액) 이 비어 있음, connected 가 아닌 줄에 두 누름이 다 있음 (백업의 설정에서 요금이 꺼져 있어도),
 // 누름 수가 0 이상의 정수가 아님, 회차가 1 이상의 정수가 아님, 마감·만든 시각이 정수가 아님, 누른 시각·연결 시각이 비었거나 정수인 것이 아님.
-// 거절 (400 '표 내용이 깨진', 회원·연결·장부 줄은 그대로): 회원의 is_demo 가 정수 0·1 이 아님 ('', 'x', 2, 1.5. null·true 는 넣을 때 실패해 400).
+// 거절 (400 '표 내용이 깨진', 회원·연결·장부 줄은 그대로): 회원의 is_demo 가 정수 0·1 이 아님 ('', 'x', 2, 1.5. null·true 는 이 검사에 닿기 전에 넣을 때 실패해 '복원하지 못했어요: …' 400).
 // 거절 (400 '읽을 수 없는 행', DB 그대로, 그 뒤 백업 만들기와 되돌리기가 됨): node:sqlite 가 다시 읽지 못하는 정수 (2^53) 가 든 연결 줄·장부 줄·매칭 줄,
 // 회원 정보가 없는 백업의 홈페이지 판 줄.
 // 받아들임: 앱의 길 (createMatch·pressConnect·cancelConnect·요금 끄기·회원 정지) 로 만든 DB 의 회원 포함 백업, 누름 수 열이 없는 연결 줄 (0 으로 들어감),
@@ -139,7 +139,7 @@ test('restore refuses (400 invalid_backup) payments that differ from those compu
       Object.assign(row, { [`${other}_pressed_at`]: row[`${mine}_pressed_at`], [`${mine}_pressed_at`]: null, [`${mine}_quote_kind`]: null, [`${mine}_quote_amount`]: null });
     },
   };
-  const state = () => JSON.stringify([rows(s.db, 'connections'), rows(s.db, 'connection_payments'), rows(s.db, 'users').length, rows(s.db, 'matches').length]);
+  const state = () => JSON.stringify(['connections', 'connection_payments', 'users', 'matches'].map((t) => rows(s.db, t)));
   s.db.prepare("update connections set status='expired' where match_id=?").run(s.waiting); // 지금 DB 를 백업과 다르게 해 둔다 (되돌려졌으면 드러난다)
   const before = state();
   const accepted = [];
@@ -187,7 +187,7 @@ test('restore refuses two presses on a row that is not connected (waiting with t
     'a connected time that is text': (b) => { connRow(b, s.connected).connected_at = 'x'; },
     'a connected time that is not a whole number': (b) => { connRow(b, s.connected).connected_at = T0 + 0.5; },
   };
-  const state = () => JSON.stringify([rows(s.db, 'connections'), rows(s.db, 'connection_payments'), rows(s.db, 'app_settings'), rows(s.db, 'users').length, rows(s.db, 'matches').length]);
+  const state = () => JSON.stringify(['connections', 'connection_payments', 'app_settings', 'users', 'matches'].map((t) => rows(s.db, t)));
   s.db.prepare("update connections set status='expired' where match_id=?").run(s.waiting); // 지금 DB 를 백업과 다르게 해 둔다 (되돌려졌으면 드러난다)
   const before = state();
   const accepted = [];

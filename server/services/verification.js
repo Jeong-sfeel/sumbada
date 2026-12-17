@@ -63,7 +63,7 @@ export function maskPhone(digits) {
 export function requestCode(db, { target, purpose }, now = Date.now()) {
   const t = normalizeTarget(target, purpose);
   if (purpose === 'email' && FREEMAIL.has(t.split('@')[1])) {
-    throw new HttpError(400, 'freemail_not_allowed', '학교나 회사 이메일만 인증할 수 있어요. (무료 메일은 배지를 받을 수 없어요)');
+    throw new HttpError(400, 'freemail_not_allowed', '이 메일 주소로는 인증할 수 없어요. 학교나 회사 이메일을 써 주세요.');
   }
   const mode = effectiveVerifyMode(db);
   // 문자 발송 코드가 없는 방식(외부 SMS)에서는 보낼 수 없는 코드를 만들지 않습니다.

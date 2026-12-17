@@ -1,6 +1,6 @@
 {
   "name": "sumbada",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "썸바다 — AI 주선자 소개팅 서비스 + 관리자 CMS",
   "private": true,
   "type": "module",

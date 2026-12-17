@@ -57,7 +57,7 @@ export async function render(ctx) {
       <p class="muted mt-2">수락·패스·관심·만남 후 피드백이 쌓일 때마다 바다가 8가지 기준의 중요도를 스스로 조정해요. 인터뷰에서 중요하다고 고른 항목은 1.5, 나머지는 1.0에서 시작해요.</p>
       <div class="me-grid mt-4">
         <div><p class="field-label">지금의 중요도</p><div class="chart-box tall"><canvas data-bar aria-label="항목별 중요도 막대 차트" role="img"></canvas></div>
-          <p class="legend-inline"><span><i style="background:var(--accent)"></i>기준(1.0)보다 더 중요하게 봐요</span><span><i style="background:var(--series-1)"></i>기준(1.0)보다 덜 중요하게 봐요</span></p></div>
+          <p class="legend-inline"><span><i style="background:var(--accent)"></i>기준(1.0)보다 더 중요하게 봐요</span><span><i style="background:var(--series-2)"></i>기준(1.0)보다 덜 중요하게 봐요</span></p></div>
         <div><p class="field-label">어떻게 바뀌어 왔나요</p><div class="chart-box tall"><canvas data-line aria-label="학습 이력 선 차트" role="img"></canvas></div>
           <p class="chart-note" data-line-note></p></div>
       </div>

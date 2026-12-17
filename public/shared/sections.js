@@ -45,6 +45,29 @@ export const SECTION_TYPES = {
       },
     ],
   },
+  compare: {
+    label: '비교표',
+    desc: "썸바다와 다른 방식을 항목별로 견주는 표. 다른 회사 이름 대신 범주로 적고, '최초'·'유일'과 성과 수치는 쓰지 않아요.",
+    fields: [
+      KICKER, TITLE,
+      { key: 'desc', label: '설명', kind: 'textarea', max: 300 },
+      { key: 'colOurs', label: '우리 칸 이름 (강조돼요)', kind: 'text', max: 20, help: '비우면 사이트 이름이 나와요.' },
+      { key: 'colB', label: '비교 칸 1 이름', kind: 'text', max: 20 },
+      { key: 'colC', label: '비교 칸 2 이름 (비우면 칸 숨김)', kind: 'text', max: 20 },
+      { key: 'colD', label: '비교 칸 3 이름 (비우면 칸 숨김)', kind: 'text', max: 20 },
+      {
+        key: 'rows', label: '비교 항목', kind: 'list', maxItems: 10,
+        itemFields: [
+          { key: 'label', label: '항목 이름', kind: 'text', max: 20 },
+          { key: 'ours', label: '우리 칸 내용', kind: 'text', max: 40 },
+          { key: 'b', label: '비교 칸 1 내용', kind: 'text', max: 40 },
+          { key: 'c', label: '비교 칸 2 내용', kind: 'text', max: 40 },
+          { key: 'd', label: '비교 칸 3 내용', kind: 'text', max: 40 },
+        ],
+      },
+      { key: 'note', label: '표 아래 안내 (기준일·출처)', kind: 'textarea', max: 300 },
+    ],
+  },
   about: {
     label: '바다 소개 (어두운 영역)',
     desc: '번호가 붙은 카드 4장',
