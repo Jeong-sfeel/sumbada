@@ -161,7 +161,8 @@ async function main() {
     // id="why" 구역의 시작부터 그 구역이 닫히는 </section> 까지 안에 비교표가 있어야 한다 (구역 안에 다른 section 은 없다. 페이지 다른 곳의 표는 세지 않는다)
     const start = html.indexOf('id="why"');
     const next = html.indexOf('</section>', start);
-    const whySection = html.slice(start, next === -1 ? undefined : next);
+    expect(next !== -1, 'id="why" 구역을 닫는 </section> 없음');
+    const whySection = html.slice(start, next);
     expect(/<table class="compare"/.test(whySection), 'id="why" 구역 안에 비교표(<table class="compare") 없음');
     expect(/<a href="#why">왜 썸바다\?<\/a>/.test(html), '메뉴에 왜 썸바다? (#why) 없음');
     expect(html.indexOf('id="why"') > html.indexOf('class="hero"') && html.indexOf('id="why"') < html.indexOf('id="about"'), '비교표가 첫 화면 바로 다음에 있지 않음');

@@ -31,7 +31,7 @@ npm start            # http://localhost:3000
 | `ADMIN_OWNER_PASSWORD` 등 4개 | (없음, 반드시 정함) | `.env` 에 직접 정한 값. **처음 실행할 때만** 쓰이는 관리자 초기 비밀번호. 영문·숫자·`-`·`_` 로 10자 이상 (`#`·공백·따옴표는 읽는 도구마다 다르게 읽어요). 처음 실행할 때(빈 DB) 비어 있으면 서버가 켜지지 않음 |
 | `DEMO_RESPONSE_DELAY_MS` | 3000 | 데모 상대 응답 지연 |
 | `COOKIE_SECURE` | 0 | HTTPS 로 서비스하면 **1** (로그인 쿠키를 HTTPS 에서만 보냄) |
-| `TRUST_PROXY` | 0 | Nginx·Render 같은 프록시 뒤라면 **1** (감사 로그에 실제 IP. 인증번호 요청의 IP 별 횟수 제한도 이 값에 기대요) |
+| `TRUST_PROXY` | 0 | Nginx·Render 같은 프록시 뒤라면 **1** (감사 로그에 실제 IP. 인증번호 요청의 IP 별 횟수 제한도 이 값에 기대요. 프록시가 `X-Forwarded-For`·`X-Forwarded-Proto` 와 원래 `Host` 를 서버로 넘겨야 실제 IP 와 공유 미리보기 이미지의 `https` 주소가 맞게 나와요) |
 
 ## 3. 배포 전 체크리스트
 
@@ -39,7 +39,7 @@ npm start            # http://localhost:3000
 - [ ] HTTPS 적용 + `COOKIE_SECURE=1`, 프록시 뒤라면 `TRUST_PROXY=1`
 - [ ] 관리자 [설정]에서 **데모 모드 끄기**·인증 방식 결정 (실제 서비스는 SMS 연동 필요 — `REFERENCE.md` 9절)
   - 데모 인증을 켠 채 공개하면 누구나 아무 번호로 가입할 수 있고, 그 번호가 이미 가입됐는지도 알 수 있어요. 시연용으로만 쓰세요.
-- [ ] 데모 모드를 끌 때 홈페이지 FAQ·안전 타일·공지에 남은 데모 문구("기본 설정에서는 인증번호가 화면에 표시되고" 같은 문구. 시드는 `server/seed/site-content.js`·`posts.js`)를 관리자 [홈페이지 편집]·[게시판]에서 고치기
+- [ ] 데모 모드를 끌 때 홈페이지 FAQ·안전 타일·공지에 남은 데모 문구("기본 설정에서는 인증번호가 화면에 표시되고" 같은 문구. 시드는 `server/seed/site-content.js`·`posts.js`)를 관리자 [홈페이지 편집]·[게시판]에서 고치기. 공유 미리보기 그림(`public/assets/brand/og-1200x630.png`)에도 '데모' 글자가 박혀 있으니 새 그림으로 갈기
 - [ ] 시연판에서 연결 요금(모의 결제)을 보여 주려면 관리자 [설정]에서 **연결 요금 켜기** (기본값은 끔. 실제 돈은 나가지 않아요)
 - [ ] `data/ uploads/ backups/` 가 영구 디스크인지 확인
 - [ ] `npm test`, `npm run e2e` 통과 확인
@@ -76,7 +76,7 @@ cd /srv && unzip sumbada_v1.zip && cd sumbada && npm ci --omit=dev
 cp .env.example .env && nano .env      # 직접 정한 관리자 비밀번호 4개를 서버에서 만들어 넣기·COOKIE_SECURE=1·TRUST_PROXY=1
 npx pm2 start server/index.js --name sumbada && npx pm2 save
 ```
-Nginx 는 `proxy_pass http://127.0.0.1:3000;` 와 `client_max_body_size 10m;`(이미지 업로드), HTTPS 는 certbot 으로 적용하세요.
+Nginx 는 `proxy_pass http://127.0.0.1:3000;` 와 `client_max_body_size 10m;`(이미지 업로드), HTTPS 는 certbot 으로 적용하세요. 같은 `location` 에 `proxy_set_header Host $host;`, `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, `proxy_set_header X-Forwarded-Proto $scheme;` 도 넣으세요 (`TRUST_PROXY=1` 일 때 서버가 이 값으로 접속 IP 와 공유 미리보기 이미지 주소를 정해요).
 백업 되돌리기(`POST /api/admin/backup/restore`, 파일 최대 200MB)를 쓰려면 그 주소에만 `client_max_body_size` 를 더 크게 잡으세요 (예: `location /api/admin/backup/restore { client_max_body_size 200m; proxy_pass http://127.0.0.1:3000; }`).
 
 ## 6. Vercel 은?
