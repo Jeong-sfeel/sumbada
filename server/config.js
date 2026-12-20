@@ -49,6 +49,8 @@ export function loadConfig(env = process.env) {
     anthropicApiKey: env.ANTHROPIC_API_KEY || '',
     anthropicModel: env.ANTHROPIC_MODEL || '',
     demoResponseDelayMs: env.DEMO_RESPONSE_DELAY_MS !== undefined ? Number(env.DEMO_RESPONSE_DELAY_MS) : 3000,
+    // 공개 시연판: 데모 인증일 때 010-0000 으로 시작하는 11자리 번호만 인증번호를 받고 가입된다 (값이 정확히 1 일 때만 켜짐)
+    demoPhoneOnly: env.DEMO_PHONE_ONLY === '1',
     // 비밀번호는 환경변수(.env)에서만 읽는다. 코드에는 고정 값이 없다.
     adminPasswords: Object.fromEntries(Object.entries(ADMIN_PASSWORD_ENV).map(([username, name]) => [username, env[name] ?? ''])),
   };

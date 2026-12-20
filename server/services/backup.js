@@ -1,7 +1,7 @@
 // 백업·복원
 // - 관리자 계정·세션·인증번호는 JSON 백업에는 넣지 않습니다. DB 스냅샷(.db)은 DB 전체 복사라 모두 들어 있습니다.
 // - 복원할 때는 DB 를 건드리기 전의 검사를 지난 뒤 현재 상태를 backups/ 에 자동 저장합니다 (그 뒤에 되돌리기가 멈춰도 그 파일은 남습니다).
-import { readdirSync, readFileSync, writeFileSync, statSync, unlinkSync, mkdirSync, existsSync, renameSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync, statSync, unlinkSync, mkdirSync, existsSync, renameSync, openSync, fsyncSync, closeSync, linkSync } from 'node:fs';
 import { join, basename, dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { HttpError } from '../lib/http.js';
@@ -56,7 +56,7 @@ export function compareBackupNames(a, b) {
  * 폴더에 남아 있어도 표에 줄이 없는 파일(지우다 만 파일·옛 프로필 사진)은 담지 않는다. 되돌릴 수 없는 이름(한 칸짜리 이미지 이름이 아님)은 담지 않는다.
  * 그런 이름과 되돌리기가 거절할 다른 값(같은 이름이 두 줄 등)은 imageNameProblems 가 찾아 buildBackup 이 missingImages 로 알린다.
  */
-function referencedImages(tables, includeMembers, uploadsDir) {
+export function referencedImages(tables, includeMembers, uploadsDir) {
   const out = new Map();
   const add = (kind, name) => { if (isImageName(name)) out.set(`${kind}/${name}`, join(uploadsDir, kind, name)); };
   for (const r of tables.media) add('media', r.filename);
@@ -443,30 +443,57 @@ export function restoreBackup(db, backup, { uploadsDir, backupsDir, io, pickMark
   return { restoredTables: order, preRestoreFile, preRestoreFilesSkipped: Boolean(preRestoreReport.filesSkipped), opened };
 }
 
-/** 회원 포함 JSON 백업을 backups/ 에 파일로 남기고, 같은 종류는 최근 keep 개만 둡니다. */
-export function autoBackup(db, backupsDir, now = Date.now(), keep = 14, uploadsDir = null, prefix = 'auto', report = null) {
+// autoBackup 이 쓰는 파일 함수 묶음 (시험에서 쓰기·fsync·이름 붙이기 실패를 넣을 수 있게 마지막 매개변수로 바꿀 수 있다)
+const BACKUP_IO = { openSync, writeFileSync, fsyncSync, closeSync, linkSync, unlinkSync };
+
+/**
+ * 회원 포함 JSON 백업을 backups/ 에 파일로 남기고, 같은 종류는 최근 keep 개만 둡니다.
+ * 내용은 먼저 백업 이름이 아닌 임시 이름(.writing-….part)으로 끝까지 쓰고 fsync 한 뒤, 그 파일에 백업 이름을 하드 링크로 붙입니다.
+ * 쓰기·fsync·이름 붙이기가 실패하면 백업 이름의 파일을 만들지 않고 임시 파일을 지웁니다. 옛 파일 지우기(최근 keep 개 남기기)는 이름 붙이기가 성공한 뒤에만 합니다.
+ * 프로세스가 도중에 죽거나 임시 파일을 지우지 못하면 .part 파일이 남을 수 있습니다 (이 함수는 남은 .part 를 지우지 않고, 백업 목록과 순환에 세지 않습니다).
+ * 이름이 이미 있으면 덮어쓰지 않고 다음 번호(-2, -3 …)로 다시 붙입니다.
+ */
+export function autoBackup(db, backupsDir, now = Date.now(), keep = 14, uploadsDir = null, prefix = 'auto', report = null, io = BACKUP_IO) {
   mkdirSync(backupsDir, { recursive: true });
   const data = buildBackup(db, { includeMembers: true, uploadsDir: uploadsDir || join(backupsDir, '__none__') }, now);
   if (report) report.filesSkipped = Boolean(data.filesSkipped); // 부르는 쪽이 감사 기록에 '이미지를 모두 뺐다'를 남길 수 있게 알린다 (반환값은 파일 경로 그대로)
   // 같은 이름이 있으면 덮어쓰지 않고 -2, -3 … 을 붙인다. 번호는 같은 시각 파일 중 가장 큰 번호의 다음부터 센다
   // (비어 있는 앞 번호를 다시 쓰면, 방금 만든 파일이 가장 오래된 것으로 보여 바로 지워진다).
-  // 쓰기는 'wx' 로 한다: 이미 있으면 쓰지 않고 EEXIST 를 내므로 확인과 쓰기가 한 번에 이뤄진다.
   const at = stamp(now);
   const sameStamp = readdirSync(backupsDir).map((f) => BACKUP_FILE_RE.exec(f)).filter((m) => m && m[1] === prefix && m[2] === at);
+  const temp = join(backupsDir, `.writing-${prefix}-${at}-${process.pid}-${randomBytes(4).toString('hex')}.part`); // BACKUP_FILE_RE 에 걸리지 않는 이름이라 목록·순환에 나오지 않는다
   let file = null;
-  for (let n = sameStamp.length ? Math.max(...sameStamp.map((m) => Number(m[3] ?? 1))) + 1 : 1; n <= MAX_NAME_SUFFIX && !file; n++) {
-    const candidate = join(backupsDir, `${prefix}-${at}${n > 1 ? `-${n}` : ''}.json`);
+  let tempMade = false;
+  try {
+    // 임시 파일은 소유자만 읽고 쓰는 권한(0o600)을 주어 만든다 (백업 이름은 같은 파일의 하드 링크라 권한이 같다. 윈도우는 이 권한 값을 따르지 않는다)
+    const fd = io.openSync(temp, 'wx', 0o600);
+    tempMade = true;
     try {
-      writeFileSync(candidate, j(data), { flag: 'wx' });
-      file = candidate;
+      io.writeFileSync(fd, j(data));
+      io.fsyncSync(fd);
     } catch (err) {
-      if (err.code !== 'EEXIST') throw err;
+      try { io.closeSync(fd); } catch { /* 원래 오류를 그대로 던진다 */ }
+      throw err;
     }
+    io.closeSync(fd);
+    // linkSync 는 그 이름이 이미 있으면 덮어쓰지 않고 EEXIST 를 낸다 (확인과 이름 붙이기가 한 번에 이뤄진다)
+    for (let n = sameStamp.length ? Math.max(...sameStamp.map((m) => Number(m[3] ?? 1))) + 1 : 1; n <= MAX_NAME_SUFFIX && !file; n++) {
+      const candidate = join(backupsDir, `${prefix}-${at}${n > 1 ? `-${n}` : ''}.json`);
+      try {
+        io.linkSync(temp, candidate);
+        file = candidate;
+      } catch (err) {
+        if (err.code !== 'EEXIST') throw err;
+      }
+    }
+  } finally {
+    // 임시 파일을 지운다 (지우지 못해도 원래 오류나 성공을 가리지 않는다. 남은 .part 는 백업 목록과 순환에 나오지 않는다)
+    if (tempMade) { try { io.unlinkSync(temp); } catch { /* 남아도 백업 목록에 나오지 않는다 */ } }
   }
   if (!file) throw new Error('같은 시각의 백업 이름이 모두 쓰였어요');
   if (Number.isFinite(keep)) {
     const mine = readdirSync(backupsDir).filter((f) => BACKUP_FILE_RE.exec(f)?.[1] === prefix).sort(compareBackupNames);
-    for (const old of mine.slice(0, Math.max(0, mine.length - keep))) unlinkSync(join(backupsDir, old));
+    for (const old of mine.slice(0, Math.max(0, mine.length - keep))) io.unlinkSync(join(backupsDir, old));
   }
   return file;
 }

@@ -1,8 +1,17 @@
 // 비밀번호 해시 (scrypt + 무작위 솔트)
-import { scrypt, randomBytes, timingSafeEqual } from 'node:crypto';
+import { scrypt, scryptSync, randomBytes, timingSafeEqual } from 'node:crypto';
 
 const PARAMS = { N: 16384, r: 8, p: 1 };
 const KEYLEN = 64;
+
+/**
+ * 대신 검사할 해시: 로그인에서 그 번호의 회원이 없을 때도 같은 scrypt 검사를 한 번 하게 쓴다 (결과는 버린다).
+ * 프로세스마다 무작위 비밀번호·솔트로 한 번만 만들고, 그 비밀번호는 어디에도 남기지 않는다. 형식·매개변수·길이는 hashPassword 와 같다.
+ */
+export const STAND_IN_HASH = (() => {
+  const salt = randomBytes(16);
+  return `scrypt$${salt.toString('hex')}$${scryptSync(randomBytes(32), salt, KEYLEN, PARAMS).toString('hex')}`;
+})();
 
 function scryptAsync(pw, salt) {
   return new Promise((resolve, reject) => {

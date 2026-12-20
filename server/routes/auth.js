@@ -13,7 +13,7 @@ export function authRouter() {
   const r = Router();
 
   r.post('/request-code', ah(async (req, res) => {
-    const { db, now, limits } = req.app.locals.ctx;
+    const { db, now, limits, demoPhoneOnly } = req.app.locals.ctx;
     const purpose = req.body?.purpose;
     // 형식이 틀린 요청은 여기서 400 으로 끝나고 세지 않는다. 번호는 숫자만 남긴 값으로 센다 (010-5555-4444 = 01055554444).
     const target = normalizeTarget(req.body?.target, purpose);
@@ -25,7 +25,7 @@ export function authRouter() {
     assertBelow(limits.codeTarget, key, t);
     limits.codeIp.hit(ip, t);
     limits.codeTarget.hit(key, t);
-    res.json(requestCode(db, { target, purpose }, t));
+    res.json(requestCode(db, { target, purpose }, t, { demoPhoneOnly }));
   }));
 
   r.post('/verify-code', ah(async (req, res) => {
@@ -34,8 +34,8 @@ export function authRouter() {
   }));
 
   r.post('/signup', ah(async (req, res) => {
-    const { db, now } = req.app.locals.ctx;
-    const user = await createUser(db, req.body || {}, now());
+    const { db, now, demoPhoneOnly } = req.app.locals.ctx;
+    const user = await createUser(db, req.body || {}, now(), { demoPhoneOnly });
     const { token } = createSession(db, 'user', user.id, now());
     setSessionCookie(res, 'user', token);
     res.status(201).json({ user: publicView(user, { self: true }) });

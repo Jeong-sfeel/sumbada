@@ -60,7 +60,18 @@ export function maskPhone(digits) {
   return `${d.slice(0, 3)}-****-${d.slice(-4)}`;
 }
 
-export function requestCode(db, { target, purpose }, now = Date.now()) {
+/**
+ * 공개 시연판(DEMO_PHONE_ONLY=1)에서 실제로 쓰이는 인증 방식이 데모이면, 010-0000 으로 시작하는 11자리 번호만 통과시킵니다
+ * (인증번호 요청과 가입에서 부릅니다). 그 밖의 번호는 400 demo_phone_only. digits 는 숫자만 남긴 번호.
+ */
+export function assertDemoPhoneAllowed(db, digits, demoPhoneOnly) {
+  if (!demoPhoneOnly || effectiveVerifyMode(db) !== 'demo') return;
+  if (!/^0100000\d{4}$/.test(String(digits ?? ''))) {
+    throw new HttpError(400, 'demo_phone_only', '시연판에서는 010-0000 으로 시작하는 번호만 받아요. 010-0000 뒤에 숫자 네 자리를 아무거나 넣어 주세요.');
+  }
+}
+
+export function requestCode(db, { target, purpose }, now = Date.now(), { demoPhoneOnly = false } = {}) {
   const t = normalizeTarget(target, purpose);
   if (purpose === 'email' && FREEMAIL.has(t.split('@')[1])) {
     throw new HttpError(400, 'freemail_not_allowed', '이 메일 주소로는 인증할 수 없어요. 학교나 회사 이메일을 써 주세요.');
@@ -68,6 +79,7 @@ export function requestCode(db, { target, purpose }, now = Date.now()) {
   const mode = effectiveVerifyMode(db);
   // 문자 발송 코드가 없는 방식(외부 SMS)에서는 보낼 수 없는 코드를 만들지 않습니다.
   if (mode !== 'demo' && mode !== 'admin') throw new HttpError(503, 'verify_unavailable', '지금은 인증번호를 보낼 수 없어요. 운영자에게 문의해 주세요.');
+  if (purpose === 'phone') assertDemoPhoneAllowed(db, t, demoPhoneOnly);
   const code = String(randomInt(0, 1000000)).padStart(6, '0');
   db.prepare('insert into verifications(target, purpose, code_hash, expires_at, created_at) values (?,?,?,?,?)')
     .run(t, purpose, sha(`${purpose}:${t}:${code}`), now + CODE_TTL, now);

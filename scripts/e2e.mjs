@@ -23,7 +23,7 @@ const server = spawn(process.execPath, [join(ROOT, 'server', 'index.js')], {
   cwd: ROOT,
   env: {
     ...process.env, HOST: '127.0.0.1', PORT: String(port), DATA_DIR: join(dir, 'data'), UPLOADS_DIR: join(dir, 'uploads'), BACKUPS_DIR: join(dir, 'backups'),
-    DEMO_RESPONSE_DELAY_MS: '0', ANTHROPIC_API_KEY: '',
+    DEMO_RESPONSE_DELAY_MS: '0', ANTHROPIC_API_KEY: '', DEMO_PHONE_ONLY: '0', // 이 PC 의 .env 에 시연판 번호 제한이 켜져 있어도 이 점검은 끈 채로 돈다
     ...Object.fromEntries(Object.entries(ADMIN_PASSWORD_ENV).map(([u, name]) => [name, ADMIN_PASSWORDS[u]])),
   },
   stdio: ['ignore', 'pipe', 'pipe'],

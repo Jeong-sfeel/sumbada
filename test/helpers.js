@@ -55,7 +55,7 @@ export async function startApp(opts = {}) {
   const { createApp } = await import('../server/index.js');
   const dir = mkdtempSync(join(tmpdir(), 'sumbada-test-'));
   const made = await createApp({
-    dbPath: ':memory:', uploadsDir: join(dir, 'uploads'), backupsDir: join(dir, 'backups'), delayMs: 0, apiKey: '', autoBackup: false, adminPasswords: TEST_ADMIN_PASSWORDS, ...opts,
+    dbPath: ':memory:', uploadsDir: join(dir, 'uploads'), backupsDir: join(dir, 'backups'), delayMs: 0, apiKey: '', autoBackup: false, demoPhoneOnly: false, adminPasswords: TEST_ADMIN_PASSWORDS, ...opts,
   });
   const server = await new Promise((resolve) => { const s = made.app.listen(0, '127.0.0.1', () => resolve(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;

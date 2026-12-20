@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, readFileSync, rmSync, existsSync, renameSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, readFileSync, rmSync, existsSync, renameSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import { buildBackup, restoreBackup, autoBackup, dbSnapshotPath, backupFileKind, CONTENT_TABLES, MEMBER_TABLES, OPTIONAL_MEMBER_TABLES } from '../server/services/backup.js';
@@ -326,6 +326,59 @@ test('retention counts and orders numbered names correctly (newest kept, -10 aft
   // 다른 종류 파일은 세지 않는다
   autoBackup(db, backupsDir, FIXED_NOW + 2000, Infinity, uploadsDir, 'pre-restore');
   assert.equal(readdirSync(backupsDir).filter((f) => f.startsWith('auto-')).length, 14);
+});
+
+// 자동 백업은 백업 이름이 아닌 임시 이름으로 다 쓴 뒤에 이름을 붙인다 (쓰다 만 파일이 백업으로 보이거나 순환에 세어지지 않게)
+const SEED_NAMES = Array.from({ length: 14 }, (_, i) => `auto-20261119-1200${String(10 + i)}.json`);
+function seedOldBackups(backupsDir) {
+  for (const n of SEED_NAMES) writeFileSync(join(backupsDir, n), `{"old":"${n}"}`);
+}
+const realIo = () => import('node:fs').then((fs) => ({ openSync: fs.openSync, writeFileSync: fs.writeFileSync, fsyncSync: fs.fsyncSync, closeSync: fs.closeSync, linkSync: fs.linkSync, unlinkSync: fs.unlinkSync }));
+
+for (const [label, patch, code] of [
+  ['writing stops halfway (disk full)', (io) => ({ writeFileSync: (fd, text) => { io.writeFileSync(fd, text.slice(0, 10)); throw Object.assign(new Error('no space'), { code: 'ENOSPC' }); } }), 'ENOSPC'],
+  ['fsync fails', () => ({ fsyncSync: () => { throw Object.assign(new Error('io error'), { code: 'EIO' }); } }), 'EIO'],
+  ['link fails with something other than EEXIST', () => ({ linkSync: () => { throw Object.assign(new Error('denied'), { code: 'EPERM' }); } }), 'EPERM'],
+]) {
+  test(`autoBackup: when ${label}, it throws, leaves no half-written file, and keeps every old backup`, async () => {
+    const db = await seeded();
+    const { uploadsDir, backupsDir } = tmp();
+    seedOldBackups(backupsDir);
+    const before = readdirSync(backupsDir).sort();
+    const io = await realIo();
+    assert.throws(() => autoBackup(db, backupsDir, FIXED_NOW, 14, uploadsDir, 'auto', null, { ...io, ...patch(io) }), (e) => e.code === code);
+    assert.deepEqual(readdirSync(backupsDir).sort(), before, '새 .json 도 .part 도 남지 않고 옛 백업 14개가 그대로예요');
+  });
+}
+
+test('autoBackup: the temp file is created owner-only (0o600), so the backup name (a hard link to it) is not readable by other accounts', async () => {
+  const db = await seeded();
+  const { uploadsDir, backupsDir } = tmp();
+  const io = await realIo();
+  const opens = [];
+  const file = autoBackup(db, backupsDir, FIXED_NOW, 14, uploadsDir, 'auto', null, { ...io, openSync: (...args) => { opens.push(args.slice(1)); return io.openSync(...args); } });
+  assert.deepEqual(opens, [['wx', 0o600]], 'openSync 는 한 번, 두 번째 인자 wx, 세 번째 인자 0o600');
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(file).mode & 0o777, 0o600, '백업 파일은 소유자만 읽고 쓸 수 있어요');
+  }
+});
+
+test('autoBackup: a .part file left by a dead process is not listed as a backup and does not count toward the 14; only the oldest real backup is removed', async () => {
+  const db = await seeded();
+  const { uploadsDir, backupsDir } = tmp();
+  seedOldBackups(backupsDir);
+  const leftover = '.writing-auto-20261119-120000-4242-0a1b2c3d.part';
+  writeFileSync(join(backupsDir, leftover), '{"half":');
+  assert.equal(backupFileKind(leftover), null);
+  autoBackup(db, backupsDir, FIXED_NOW, 14, uploadsDir);
+  const left = readdirSync(backupsDir);
+  assert.ok(left.includes(leftover), '남의 임시 파일은 건드리지 않아요');
+  const jsons = left.filter((f) => backupFileKind(f));
+  assert.equal(jsons.length, 14);
+  assert.ok(!jsons.includes(SEED_NAMES[0]), '가장 오래된 하나만 지워져요');
+  for (const n of SEED_NAMES.slice(1)) assert.ok(jsons.includes(n), n);
+  assert.ok(jsons.includes('auto-20261120-120000.json'));
+  assert.equal(left.filter((f) => f.endsWith('.part')).length, 1, '이번 실행의 임시 파일은 남지 않아요');
 });
 
 test('restoring settings that change the effective verify mode drops old codes and signup tokens; an unchanged mode keeps them', async () => {

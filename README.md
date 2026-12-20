@@ -105,7 +105,7 @@ npm start
 | `npm run dev` | 파일이 바뀌면 자동 재시작 |
 | `npm test` | 자동 테스트 (`node:test`) |
 | `npm run e2e` | 임시 폴더에서 서버를 띄워 회원 흐름·관리자 흐름 25단계를 끝까지 점검 |
-| `npm run backup` | 지금 바로 회원 포함 JSON 백업 하나 만들기 (`backups/`, 최근 14개 보관) |
+| `npm run backup` | 지금 바로 회원 포함 JSON 백업 하나 만들기 (`backups/` 에 자동 백업으로 남아요. 자동 백업은 최근 14개 보관) |
 | `npm run reset` | DB 를 처음 상태로 (관리자 계정·감사 로그도 지움, 지우기 전 백업에는 관리자 계정·감사 로그가 없음, "초기화" 입력 확인) |
 | `powershell -ExecutionPolicy Bypass -File scripts\make-zip.ps1` | 배포용 zip (`..\sumbada_v<번호>.zip`). git 이 추적하는 파일만 담고, 그 가운데 .env·data·backups·uploads 안의 파일은 뺍니다 (아래 순서로 봐요. ① 저장소 맨 위의 data/·backups/ 아래는 모두 빼요 (그 안의 `.env.example` 도 담지 않아요). ② 경로의 마지막이 아닌 어느 칸이든 (폴더 이름이어도) 이름이 .env 이거나 .env. 으로 시작하면 대소문자를 가리지 않고 빼요 (uploads/.env.local/.gitkeep 처럼 uploads 안이어도 빠져요). ③ 저장소 맨 위의 uploads 안에서는 `.gitkeep` 만 담아요. ④ 마지막 이름이 .env 이거나 .env. 으로 시작하면 대소문자를 가리지 않고 빼요. 예외는 하나, 마지막 이름이 정확히 `.env.example` 인 파일이고 그 앞 칸에 그런 이름이 없을 때예요 (docs/data/ 처럼 더 깊은 곳의 data 폴더에는 ①·③ 이 닿지 않아요). 설정으로 이름을 바꾼 폴더는 추적하지 않는 한 담기지 않아요). 뺀 파일이 있으면 실행할 때 알려 줘요. 뒤에 `-ListOnly` 를 붙이면 zip 을 만들지 않고 담길 파일 목록만 보여 줘요 |
 | `powershell -ExecutionPolicy Bypass -File scripts\make-logo.ps1` | 원본 로고 파일(저장소에 없음)에서 크기별 로고 다시 만들기 |

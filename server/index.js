@@ -46,7 +46,7 @@ export async function createApp(opts = {}) {
   const app = express();
   app.disable('x-powered-by');
   if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1); // Nginx·Render 등 프록시 뒤에서 실제 접속 IP를 감사 로그에 남기기
-  app.locals.ctx = { db, agent, now, delayMs: opts.delayMs ?? cfg.demoResponseDelayMs, uploadsDir, backupsDir, timers, limits: createLimits(),
+  app.locals.ctx = { db, agent, now, delayMs: opts.delayMs ?? cfg.demoResponseDelayMs, demoPhoneOnly: opts.demoPhoneOnly ?? cfg.demoPhoneOnly, uploadsDir, backupsDir, timers, limits: createLimits(),
     ...(opts.rejectedPasswordHashes ? { rejectedPasswordHashes: opts.rejectedPasswordHashes } : {}) };
 
   app.use((req, res, next) => {

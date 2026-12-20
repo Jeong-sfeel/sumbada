@@ -3,9 +3,9 @@ import { HttpError, str, int, oneOf } from '../lib/http.js';
 import { DISTRICT_NAMES } from '../lib/geo.js';
 import { profileNameOf, imageNameKey, sameImageName } from '../lib/image-names.js';
 import { j, tx, dbEpoch, assertDbEpoch } from '../db.js';
-import { hashPassword, verifyPassword } from '../auth/password.js';
+import { hashPassword, verifyPassword, STAND_IN_HASH } from '../auth/password.js';
 import { getSetting } from './settings.js';
-import { peekToken, consumeToken, normalizeTarget, maskPhone } from './verification.js';
+import { peekToken, consumeToken, normalizeTarget, maskPhone, assertDemoPhoneAllowed } from './verification.js';
 import { hydrateUser, ageOf } from './features.js';
 import { cleanPattern } from './schedule.js';
 import { KEYWORDS, VALUE_OPTIONS, LIFESTYLE_OPTIONS } from '../../public/shared/labels.js';
@@ -18,7 +18,7 @@ function assertNicknameFree(db, nickname, exceptId = 0) {
   }
 }
 
-export async function createUser(db, input, now = Date.now()) {
+export async function createUser(db, input, now = Date.now(), { demoPhoneOnly = false } = {}) {
   const epoch = dbEpoch(db); // 비밀번호 해시를 기다리는 사이 백업 되돌리기가 확정되면, 앞에서 확인한 번호·닉네임·토큰을 믿을 수 없다
   const realName = str(input.realName, { min: 1, max: 20, field: 'realName' });
   const nickname = str(input.nickname, { min: 2, max: 12, field: 'nickname' });
@@ -32,6 +32,7 @@ export async function createUser(db, input, now = Date.now()) {
   assertNicknameFree(db, nickname);
 
   const phone = peekToken(db, input.phoneToken, 'phone', now);
+  assertDemoPhoneAllowed(db, phone, demoPhoneOnly); // 가입 여부 검사보다 먼저 (범위 밖 번호는 가입 여부와 관계없이 같은 응답)
   if (db.prepare('select 1 from users where phone=?').get(phone)) throw new HttpError(409, 'phone_taken', '이미 가입한 휴대폰 번호예요. 로그인해 주세요.');
   const email = input.emailToken ? peekToken(db, input.emailToken, 'email', now) : null;
   const passwordHash = await hashPassword(password);
@@ -52,7 +53,9 @@ export async function loginUser(db, phone, password) {
   let digits;
   try { digits = normalizeTarget(phone, 'phone'); } catch { throw new HttpError(401, 'invalid_credentials', '휴대폰 번호 또는 비밀번호가 맞지 않아요.'); }
   const row = db.prepare('select * from users where phone=?').get(digits);
-  if (!row || !(await verifyPassword(String(password ?? ''), row.password_hash))) {
+  // 회원이 없거나 비밀번호가 없는 줄이어도 대신 해시로 같은 검사를 한 번 한다 (가입 여부에 따라 하는 일이 달라지지 않게). 그때 결과는 쓰지 않는다.
+  const matches = await verifyPassword(String(password ?? ''), row?.password_hash || STAND_IN_HASH);
+  if (!row || !row.password_hash || !matches) {
     throw new HttpError(401, 'invalid_credentials', '휴대폰 번호 또는 비밀번호가 맞지 않아요.');
   }
   // 비밀번호를 검사하는 동안 그 회원의 번호나 비밀번호가 바뀌었을 수 있으니 같은 id 로 다시 읽어, 검사 전과 같을 때만 통과시킨다.
