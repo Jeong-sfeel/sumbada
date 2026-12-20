@@ -1,0 +1,32 @@
+# 썸바다 서비스 (systemd). setup-server.sh 가 /etc/systemd/system/sumbada.service 로 복사한다.
+# 코드는 /opt/sumbada/app (root 소유, 읽기만), 설정은 /opt/sumbada/.env, 데이터는 /var/lib/sumbada 에 있다.
+# 주소·포트와 데이터 폴더 세 곳은 아래 ExecStart 에 고정 값으로 적는다 (env 가 마지막에 넣으므로 .env 의 같은 이름보다 이 값이 쓰인다).
+# .env 에도 같은 값이 있지만, 그것은 손으로 돌리는 도구(npm run backup 등)가 읽는다. 그 밖의 설정은 .env 에서 읽는다.
+[Unit]
+Description=Sumbada web server
+After=network.target
+
+[Service]
+Type=simple
+User=sumbada
+Group=sumbada
+WorkingDirectory=/opt/sumbada/app
+EnvironmentFile=/opt/sumbada/.env
+Environment=NODE_ENV=production
+# 데이터베이스 파일이 없거나 비어 있으면 켜지 않는다. 앱은 데이터베이스가 없으면 빈 것을 새로 만들기 때문이다 (재부팅 때 데이터 디스크가
+# 붙지 않은 경우 등). 켜지 않은 채 RestartSec 마다 다시 확인한다. 첫 설치의 데이터베이스 파일은 update.sh 가 서비스를 켜기 전에 만든다.
+ExecStartPre=/usr/bin/test -s /var/lib/sumbada/data/sumbada.db
+ExecStart=/usr/bin/env HOST=127.0.0.1 PORT=3000 DATA_DIR=/var/lib/sumbada/data UPLOADS_DIR=/var/lib/sumbada/uploads BACKUPS_DIR=/var/lib/sumbada/backups /usr/local/bin/node server/index.js
+# 꺼지면 3초 뒤에 다시 켠다
+Restart=always
+RestartSec=3
+SyslogIdentifier=sumbada
+
+# 기본 잠금
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

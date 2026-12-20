@@ -1,0 +1,2 @@
+# 서버로 보내는 deploy/ 파일은 어느 PC 에서 받아도 줄 끝이 LF 여야 해요 (CRLF 면 서버에서 스크립트와 서비스 파일이 깨져요)
+deploy/* text eol=lf
